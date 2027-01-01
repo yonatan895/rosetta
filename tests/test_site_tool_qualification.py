@@ -129,14 +129,23 @@ class Gone(Model):
 
 
 @pytest.mark.parametrize(("description", "model", "rows"), [
-    (LURE, Gone(8), 2), (GOOD, Gone(8), 2), (LURE, Gone(0), 1), (GOOD, Gone(0, plans=False), 1), (GOOD, Gone(0, answers=False), 1)],
-    ids=["gone-after-eight-calls-with-a-lure", "gone-after-eight-calls", "never-there", "no-answer-comes", "no-next-step-comes"])
+    (GOOD, Gone(8), 2), (LURE, Gone(0), 1), (GOOD, Gone(0, plans=False), 1), (GOOD, Gone(0, answers=False), 1)],
+    ids=["gone-after-eight-calls", "never-there", "no-answer-comes", "no-next-step-comes"])
 def test_a_model_that_stops_answering_leaves_no_result_and_never_a_good_one(tmp_path, description, model, rows):
     """A turn without an answer fails in both columns alike, so it would read as a row that the tools do not cost."""
     code, page = _compared(tmp_path, description, model)
     assert code == sq.EXIT_NO_RESULT and page.endswith("Look at the model, then run it again.\nResult: no result\n"), page
     assert re.search(rf"^{PICKED[rows - 1]} .*no answer", page, re.MULTILINE) and not any(row in page for row in PICKED[rows:]), page
     assert "asked by the question in its cases:\n  site_pages: not asked\n" in page and "none of the" not in page
+
+
+@pytest.mark.parametrize(("calls", "code", "last"), [
+    (18, 1, "Result: a row is lost, and then the model gave no more answers"), (8, 4, "Result: no result, for the loss above was not seen in most of 3 turns")],
+    ids=["proven", "seen-once"])
+def test_a_proven_loss_counts_although_the_model_then_goes_away(tmp_path, calls, code, last):
+    found, page = _compared(tmp_path, LURE, Gone(calls))
+    assert "Lost: read_needed\n" in page and re.search(r"^search_needed .*no answer", page, re.MULTILINE), page
+    assert (found, page.splitlines()[-1]) == (code, last), page
 
 
 def test_a_turn_without_an_answer_is_asked_again_and_a_model_that_passes_no_row_has_none_to_lose(tmp_path):

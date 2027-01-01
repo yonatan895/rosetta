@@ -1069,9 +1069,10 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
 
 
 @pytest.mark.parametrize(("code", "said", "exit_code"), [
-    (0, "Lost: none\nResult: no row is lost", 0), (1, "Lost: read_needed\nResult: a row is lost", 1), (4, "Result: no result", 3), (3, "", 3), (1, "", 3),
+    (0, "Lost: none\nResult: no row is lost", 0), (1, "Lost: read_needed\nResult: a row is lost", 1),
+    (1, "Result: a row is lost, and then the model gave no more answers", 1), (4, "Result: no result", 3), (3, "", 3), (1, "", 3),
     (0, "row  without  with", 3), (1, "Result: no row is lost", 3)],
-    ids=["none", "a-row", "no-result", "broke-off", "no-connection", "the-connection-ended", "the-connection-broke-behind-the-page"])
+    ids=["none", "a-row", "a-row-and-then-no-answers", "no-result", "broke-off", "no-connection", "the-connection-ended", "the-connection-broke-behind-the-page"])
 def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clone, namespace, monkeypatch, capfd, tmp_path, code, said, exit_code):
     """It gets the versions put live and of each tool the first question of its cases, after the agent has the tools. A lost row takes none away.
     The client of the cluster ends with 1 for a lost connection too, so a result is the comparison's own last line."""
@@ -1192,6 +1193,7 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     namespace.agent, namespace.runner.ways_out = {"code": "no_answer", "said": "pods is forbidden"}, None
     code, out = status()
     assert code == 1 and "its own pod cannot be asked (pods is forbidden)" in out and "The agent does not reach" not in out
+    assert "which groups SITE_TOOL_GROUPS lets have the tools" in out
     assert "was not looked at yet" in out
     namespace.agent = {"reads": list(contract.READS), "groups": "ops,storage"}
     assert "Offered only to ops,storage: SITE_TOOL_GROUPS\n" in status()[1]
@@ -1353,11 +1355,11 @@ def test_an_authors_key_stays_in_one_process_and_sends_nothing_but_drafts(lent, 
     assert len(web.asked) == 1
 
     # No word of a server is shown, a key follows no redirect, and one that is not known any more ends the program.
-    for status, told in ((302, "HTTP 302"), (403, "may make keys"), (500, "HTTP 500"), (401, "does not know this API key")):
+    for status, told in ((302, "HTTP 302"), (400, "may use the model Rosetta - Medium"), (403, "may make keys"), (500, "HTTP 500"), (401, "does not know this API key")):
         web.answers = [status]
         code, said = run()
         assert code == 2 and told in said.err and "upstream" not in said.err
-    assert [one[0] for one in web.asked] == ["/api/chat/completions"] * 5
+    assert [one[0] for one in web.asked] == ["/api/chat/completions"] * 6
     shown = lent.until("Nobody can use the key here any more")
     assert lent.process.wait(10) == 0 and not lent.path.exists()
     assert "site_draft abcdef123456: answered" in shown and shown.count("not a draft: no_draft") == 10

@@ -14,7 +14,8 @@ says nothing of the core: that is qualified without these tools, by its own comm
 
 The programs run in the site's own runner, on what the invented sources give. The output has names of rows and of tools and
 fixed words, never a question, an argument or a text. The last line is one of `contract.COMPARED`, or says that there is no result.
-Exit: 0 no row is lost, 1 at least one is, 2 refused, 3 it broke off, 4 no result, for want of answers or of a row that passes without the tools."""
+Exit: 0 no row is lost, 1 at least one is, 2 refused, 3 it broke off, 4 no result, for want of answers or of a row that passes without the tools. Where the
+answers end after a loss that most of the three turns show, it is 1."""
 
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ AGAIN: Final = 2  # more turns each way for a row that came out differently, and
 NO_ANSWER: Final = "no answer"
 UNPLANNED: Final = frozenset({"plan_error", "plan_timeout"})  # how a turn ends whose planning call the model did not answer
 EXIT_NO_RESULT: Final = 4
+NO_RESULT: Final = "Result: no result"
 COUNTING: Final = frozenset({"within_bounds", "ledger_intact", "named_targets", "planning", "tool_calls", "order"})
 
 
@@ -57,6 +59,12 @@ class Row:
     @property
     def lost(self) -> bool:
         return (self.says(False), self.says(True)) == ("pass", "FAIL")
+
+    @property
+    def proven(self) -> bool:
+        """Lost in most of all its turns, so that no turn without an answer could have changed it."""
+        most = (1 + AGAIN) // 2
+        return self.passed[False] > most and self.turns[True] - self.passed[True] > most
 
     @property
     def unanswered(self) -> bool:
@@ -154,17 +162,23 @@ def chosen(asked: Asked, own: Mapping[str, Any], names: AbstractSet[str]) -> str
     return said.most_common(1)[0][0] if said else NO_ANSWER
 
 
-def result(rows: Mapping[str, Row], own: Mapping[str, str]) -> int:
-    if any(row.unanswered for row in rows.values()) or NO_ANSWER in own.values() or not any(row.says(False) == "pass" for row in rows.values()):
-        return EXIT_NO_RESULT
-    return EXIT_FAILED if any(row.lost for row in rows.values()) else EXIT_OK
+def result(rows: Mapping[str, Row], own: Mapping[str, str]) -> tuple[int, str]:
+    """The exit code and the last line. A loss that is proven stands, whatever the model leaves unanswered after it."""
+    lost = any(row.lost for row in rows.values())
+    if any(row.unanswered for row in rows.values()) or NO_ANSWER in own.values():
+        if any(row.proven for row in rows.values()):
+            return EXIT_FAILED, contract.COMPARED[EXIT_FAILED][1]
+        return EXIT_NO_RESULT, NO_RESULT + (f", for the loss above was not seen in most of {1 + AGAIN} turns" if lost else "")
+    if not any(row.says(False) == "pass" for row in rows.values()):
+        return EXIT_NO_RESULT, NO_RESULT
+    return (code := EXIT_FAILED if lost else EXIT_OK), contract.COMPARED[code][0]
 
 
 def conclusion(rows: Mapping[str, Row], own: Mapping[str, str]) -> str:
     """One sentence. What draws the model away can only be a tool that it called, or the lines of all of them together."""
     before, lost = sum(row.says(False) == "pass" for row in rows.values()), [row for row in rows.values() if row.lost]
     if silent := [*(name for name, row in rows.items() if row.unanswered), *(tool for tool, told in own.items() if told == NO_ANSWER)]:
-        return f"The model gave no finished answer in {contract.listed(silent)}, so what the site's tools cost is not known. Look at the model, then run it again."
+        return f"The model gave no finished answer in {contract.listed(silent)}, so what {'else ' if lost else ''}the site's tools cost is not known. Look at the model, then run it again."
     if not before:
         return "Without the site's tools the model passes no row, so it has none to lose with them. Qualify the model itself first."
     if not lost:
@@ -182,7 +196,7 @@ def page(rows: Mapping[str, Row], own: Mapping[str, str]) -> str:
         lines.append(f"{name:<{wide}}  {row.says(False):<9}  {row.says(True)}" + (f"  called {', '.join(sorted(row.called))}" if row.called else ""))
     lines += ["", "Each tool, asked by the question in its cases:", *(f"  {tool}: {told}" for tool, told in own.items()), ""]
     lost = [name for name, row in rows.items() if row.lost]
-    return "\n".join([*lines, f"Lost: {', '.join(lost) or 'none'}", conclusion(rows, own), contract.COMPARED.get(result(rows, own), "Result: no result")])
+    return "\n".join([*lines, f"Lost: {', '.join(lost) or 'none'}", conclusion(rows, own), result(rows, own)[1]])
 
 
 def live_of(raw: str) -> tuple[dict[str, str], list[dict[str, Any]]]:
@@ -252,7 +266,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         print("site tools: stopped, so there is no result", file=sys.stderr)
         return 130
     print(page(found, own), file=stream)
-    return result(found, own)
+    return result(found, own)[0]
 
 
 if __name__ == "__main__":

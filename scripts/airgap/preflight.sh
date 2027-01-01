@@ -403,8 +403,9 @@ check_quota_for_site_tools() {
     _sq_read=yes
     _sq_text=""
     _sq_kinds=resourcequotas,deployments.apps,statefulsets.apps,pods
-    # OpenShift's quota over several namespaces, where the cluster knows it.
-    ! $KC api-resources -o name 2>/dev/null | grep -qx 'appliedclusterresourcequotas.quota.openshift.io' ||
+    # OpenShift's quota over several namespaces, where the cluster knows it. One that does not say what it knows may have such a quota.
+    _sq_apis=$($KC api-resources -o name 2>/dev/null) || _sq_read=no
+    ! printf '%s\n' "$_sq_apis" | grep -qx 'appliedclusterresourcequotas.quota.openshift.io' ||
         $KC -n "$NAMESPACE" get appliedclusterresourcequotas.quota.openshift.io --request-timeout=30s -o json > "$1/quota-over-namespaces.json" 2>/dev/null ||
         _sq_read=no
     $KC -n "$NAMESPACE" get "$_sq_kinds" --request-timeout=30s -o json > "$1/quota-live.json" 2>/dev/null || _sq_read=no
@@ -420,7 +421,7 @@ $_sq_text
 If a rollout does not end, have the quota raised by what is short, or set SITE_TOOLS_ENABLED=false and deploy again (docs/deploy.md#site-tools-quota)" ;;
         *) echo "==> Notice: the namespace's quotas, or what runs in it, could not be read, so nobody checked whether they hold the pod of the site's tools beside a rollout of the agent. If one is short, the rollout does not end (docs/deploy.md#site-tools-quota)" ;;
     esac
-    unset _sq_rc _sq_read _sq_kinds _sq_text
+    unset _sq_rc _sq_read _sq_kinds _sq_apis _sq_text
 }
 
 # With a models file only: the release's model settings and what changes against the running

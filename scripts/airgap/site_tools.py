@@ -682,7 +682,7 @@ def qualified(cluster: Cluster, offered: Mapping[str, str], questions: Sequence[
             except BaseException:
                 pod.kill()
                 raise
-    if contract.COMPARED.get(pod.returncode) != last:
+    if last not in contract.COMPARED.get(pod.returncode, ()):
         print("The core's qualification with these tools offered: no result. The tools are live all the same")
         return 3
     return pod.returncode
@@ -747,7 +747,7 @@ def status() -> int:
         print(f"Offered only to {contract.visible(agent['groups'])}: SITE_TOOL_GROUPS")
     if "code" in agent:
         good = False
-        print(f"Not known whether the agent reaches the pod and offers the reads: its own pod cannot be asked ({agent.get('said') or agent['code']})")
+        print(f"Not known whether the agent reaches the pod and offers the reads, and which groups SITE_TOOL_GROUPS lets have the tools: its own pod cannot be asked ({agent.get('said') or agent['code']})")
     elif "code" in agent["runner"]:
         good = False
         print(f"The agent does not reach the pod, so no user is offered a tool. Look at NetworkPolicy {NAMED} and at the pods of rag-agent")
@@ -800,6 +800,8 @@ class Sender:
         except urllib.error.HTTPError as error:
             error.close()
             return {"code": f"http_{error.code}", "told": {
+                400: "Open WebUI did not take the draft (HTTP 400). Its author has to be in a group that may use the model Rosetta - Medium, with which every draft is sent: "
+                     "an admin gives it that access (docs/deploy.md#owui-model-rows).",
                 401: "Open WebUI does not know this API key any more.",
                 403: "Open WebUI refused the key. Its owner must be in a group that may make keys, and the operator must have named authors (SITE_TOOL_AUTHOR_GROUPS)."
             }.get(error.code, f"Open WebUI answered with HTTP {error.code}. Try again, or tell the operators.")}

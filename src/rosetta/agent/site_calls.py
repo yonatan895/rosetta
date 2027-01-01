@@ -27,7 +27,7 @@ from rosetta.agent.splunk_tool import SplunkOffer, audit_name, template_named
 from rosetta.logs import json_log
 from rosetta.retrieve.query import SearchHit
 from rosetta.site_tools import contract, runs
-from rosetta.tool_names import ALL_SOURCES
+from rosetta.tool_names import ALL_SOURCES, USS_LIST
 from rosetta.zos_names import names_apart
 
 log = logging.getLogger("agent")
@@ -237,7 +237,8 @@ class _Call:
         if isinstance(source, GitLabObservation) and source.has_content and isinstance(read, SourceRead) and self._known(project := str(read.sent.get("project"))):
             shown = f"project={project}"
         behind = seen is not None and isinstance(read, SourceRead) and state == "in part" and site_data.rest_is_behind(read, seen)
-        return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, () if name == MANUALS else tuple(_texts_of(answer)), behind), answer
+        listed = tuple(f"{read.key.rstrip('/')}/{row['name']}" for row in answer.get("rows", ())) if name == USS_LIST and isinstance(read, SourceRead) else ()
+        return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, () if name == MANUALS else tuple(_texts_of(answer)), behind, listed), answer
 
     def _known(self, name: str) -> bool:
         return name in self._asked.sent["arguments"].values() or stands(name, self._texts)

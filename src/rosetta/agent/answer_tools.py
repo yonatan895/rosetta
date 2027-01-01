@@ -89,7 +89,7 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.question_limits import ClosedSources
 from rosetta.agent.site_calls import CALLS_MAX as SITE_CALLS_MAX
 from rosetta.agent.site_calls import Loop, NoAnswer, Seen, SiteTools, Used, site_call
-from rosetta.agent.site_tool import SiteTool, site_request
+from rosetta.agent.site_tool import SiteTool, SiteToolObservation, site_request
 from rosetta.agent.site_tool import forms as site_forms
 from rosetta.agent.source_result import Shortfall, SourceRead, shortfall
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
@@ -2021,6 +2021,7 @@ async def run_tool_research(
             naming = [*holding, guide.given(observations) if guide is not None else "",
                       followed.names() if followed is not None else ""]
             written = [*searched, *earlier, *(obs.plain for obs in observations)]
+            listed = {path for obs in observations if isinstance(obs, SiteToolObservation) for path in obs.listed}
             admitted: list[_Admitted] = []
             turned_down: list[ToolStopReason] = []
             brought_back = False
@@ -2056,16 +2057,17 @@ async def run_tool_research(
                     refusal = checked
                 else:
                     tool, source = checked.tool, SOURCE_TOOLS[checked.tool]
+                    was_listed = tool in FILE_TOOLS and checked.on(system).shown in listed
                     before = [name for on, name in map(split_system, (*goes_on_names, *(earlier_names if listed_earlier else ()))) if on == system]
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding, NamingTexts(
                         [*said, *searched], [obs.own_text for obs in observations],
                         guide.map_section(observations) if guide is not None else ""))) or (
                         unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before])) or (
-                        tool in FILE_TOOLS and not path_named(checked, [*naming, *before]))
+                        tool in FILE_TOOLS and not was_listed and not path_named(checked, [*naming, *before]))
                     given = [*searched, *said, *(obs.plain for obs in observations), *before,
                              guide.given(observations) if guide is not None else "", followed.names() if followed is not None else "",
                              ] if "zos" in closed.acts_on else None
-                    new_name = source == "zos" and given is not None and not name_given(checked, given)
+                    new_name = source == "zos" and given is not None and not was_listed and not name_given(checked, given)
                     checked = checked.on(system)
                     if LIST_PROJECTS in catalogue and "project" in checked.sent and not project_named(checked, NamingTexts(
                             said or searched, [*passages, *(obs.own_text for obs in observations)],

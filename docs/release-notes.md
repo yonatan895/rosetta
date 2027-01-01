@@ -5125,3 +5125,11 @@ Nothing is removed from the extension surface.
 - A total over a report read in several parts, to its end, is no longer called incomplete, unless something in a part was cut or could not be read.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-01 Clearer words for the tools that a site writes
+
+- After a tool listed a directory below the one you named, the answer may read the files listed there.
+- `try`, `status` and `deploy --qualify` of `site_tools.py` say what is missing or not known; a lost row counts also when the model goes away after it.
+- Authors of drafts need [access to Rosetta – Medium](deploy.md#site-tool-drafts). Without tools of your own nothing changes.
+
+Nothing is removed from the extension surface.

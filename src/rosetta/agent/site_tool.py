@@ -108,6 +108,7 @@ class Rest:
     shown: str = ""  # its target, "" where the program wrote it: then no sentence of ours holds it
     names: tuple[str, ...] = ()  # the texts of its data, which its source wrote; what a read says of its request is not among them
     rest_is_behind: bool = False  # of a part: only room or time ended it, so the next one has all that it lacks
+    listed: tuple[str, ...] = ()  # of a directory the targets of the entries that z/OS listed there
 
 
 def _told(rests: Sequence[Rest]) -> str:
@@ -188,6 +189,12 @@ class SiteToolObservation(SourceResult):
     @property
     def own_text(self) -> str:
         return self.plain
+
+    @property
+    def listed(self) -> frozenset[str]:
+        """The files and directories that z/OS listed for its reads. Each may be read by its whole path alone, which opens nothing beside or
+        below it; another read of the site's tools has to be given it, as any name that a program put together."""
+        return frozenset(path for one in self.rests for path in one.listed)
 
     def own_line(self, number: int, line: str, start: int) -> bool:
         return False
