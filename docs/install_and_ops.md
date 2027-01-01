@@ -1460,7 +1460,8 @@ Afterwards, with B serving:
 When nobody gets an answer already, do step 3 before step 2.
 
 1. No ingest Job runs.
-2. When B had brought OpenObserve v1.2.0 and A has v1.1.2, give it [a volume that A can read](deploy.md#openobserve-going-back)
+2. When B names [authors of site tools](deploy.md#site-tool-drafts-off), an admin first takes the permission for API keys from their group in Open WebUI. The next `try` then says that the key is refused.
+   When B had brought OpenObserve v1.2.0 and A has v1.1.2, give it [a volume that A can read](deploy.md#openobserve-going-back)
    now, while B still answers. When B had brought a new version of Open WebUI, run its [restore](deploy.md#owui-restore).
 3. From B's workspace, with the name that the pipeline printed (else the newest `RETAINED` line of `generations.sh list`):
    `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`

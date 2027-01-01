@@ -5368,7 +5368,7 @@ def test_nine_missing_names_are_not_held_against_two_people_at_the_bridge(
         before, held = following.ftp.logons, len(kept._charged) if kept else 0
         following.plan(_WITH_MEMBERS.replace("PAYD010", f"PAYD0{person}0"))
         text, final = _ask(following, f"What does USER.JCL(PAYD0{person}0) set for IEA500I?", True, tool_research=True, headers={**_TOOL_HEADERS, "X-Zos-Audit-Tag": tag})
-        assert f"Read PAYD0{person}0, and none of the members it uses." in text and final["finish_reason"] == "stop"
+        assert f"Read PAYD0{person}0. It was searched for its procedures, INCLUDE members and the members its DD statements name, and none of them was read." in text and final["finish_reason"] == "stop"
         assert not {o["code"] for o in final["observations"]} & {"names_held"}
         # With lists the call goes through all nine; without, or where a list is refused, it ends early.
         assert ("9 not found: " in text) == (lists is not False and libraries != ("SYS1.SECRET",)) != (

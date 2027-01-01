@@ -265,7 +265,7 @@ class LineScan:
             upto = closing.end() if closing else len(rest)
             lead += "\n".join([REDACTED] * (rest.count("\n", 0, upto) + 1))
             rest = rest[upto:]
-        for pattern in (bridge._PEM_PRIVATE_KEY_RE, bridge._PEM_OPEN_BEGIN_RE, bridge._PEM_OPEN_END_RE):
+        for pattern in bridge.PRIVATE_KEY_RULES:
             rest = pattern.sub(_marks, rest)
         cut = more or end < len(self._text)
         lines = (lead + bridge._redact_zos_text(rest, leading=self._dropped, cut=cut)).split("\n")

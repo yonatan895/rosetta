@@ -6,9 +6,11 @@ contract and the walls hold is in tests/test_site_tools.py."""
 
 import asyncio
 import contextlib
+import itertools
 import json
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import MappingProxyType, SimpleNamespace
 
 import httpx2
@@ -31,6 +33,7 @@ from rosetta.agent.site_calls import SiteTools
 from rosetta.agent.site_runner import RunnerError, SiteRunner
 from rosetta.agent.site_tool import Rest, SiteTool, SiteToolObservation
 from rosetta.agent.source_result import MadeFor, SourceRead, SourceResult
+from rosetta.agent.splunk_explore import ExploreObservation
 from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tools import TOOLS
 from rosetta.agent.zowe_mcp import ZoweMCPError
@@ -315,6 +318,15 @@ async def test_a_query_that_a_tool_wrote_passes_the_screens_of_one_that_a_model_
         assert done.seen[0].body == ("found found" if sent else "refused refused"), done.seen
 
 
+async def test_a_name_that_cannot_be_is_refused_and_no_error_of_the_tool():
+    """The guide promises it of these six reads, and a tool that looks at `ok` goes on."""
+    six = {"dataset_read": {"dataset": "A..B"}, "dataset_lines": {"dataset": "A..B", "find": ["ab"]}, "dataset_list": {"pattern": "A..B"},
+           "member_list": {"library": "A..B"}, "job_status": {"job_name": "A..B"}, "jes_spool_read": {"job_id": "A..B", "ddname": "JESMSGLG"}}
+    tool = _tool("site_six", f"def run(reads, n):\n    return ' '.join(one.why for one in reads.several({[*six.items()]}))", [*six], n=TEXT)
+    done = await _ask_site(Runner(tool), _call("site_six", n="x"), settings=_wide(tool_research_tools=",".join([*six, "manuals_search"])))
+    assert ([one.body for one in done.seen], done.zos.made) == (["refused " * 5 + "refused"], []), done.seen
+
+
 # ---- a tool cannot spend what a user needs
 
 LOOKS = _tool("site_looks", """
@@ -436,11 +448,13 @@ async def test_a_read_that_does_not_end_leaves_time_for_the_text(monkeypatch):
     assert [(one.outcome, one.body) for one in done.seen] == [("complete", "read limit")]
 
 
-async def test_a_run_that_something_else_ended_is_asked_for_once_more_with_the_same_time_of_day():
+async def test_a_run_that_something_else_ended_is_asked_for_once_more_with_the_same_time_of_day(monkeypatch):
+    hours = itertools.count(1)  # each look at the clock is an hour later
+    monkeypatch.setattr(site_calls, "datetime", SimpleNamespace(now=lambda zone=None: datetime(2026 if zone is UTC else 1999, 1, 28, next(hours) % 24, tzinfo=zone)))
     call, outside = _call("site_one", dataset="A.B(X)"), {"stopped": "outside"}
     runner = Runner(READ_ONE, first=[outside])
     assert [one.body for one in (await _ask_site(runner, call)).seen] == ["PARM=1"]
-    assert len(runner.asked) == 3 and len({one.now for one in runner.asked}) == 1 and contract.time_of(runner.asked[0].now) is not None
+    assert len(runner.asked) == 3 and {one.now for one in runner.asked} == {"2026-01-28T01:00:00"}
     for outcome, times in ((outside, 2), ({"stopped": "time"}, 1), ({"stopped": "paused"}, 1)):
         runner = Runner(READ_ONE, first=[outcome, outcome])
         done = await _ask_site(runner, call)
@@ -900,6 +914,11 @@ def _splunk(rows, truncated=False, **more):
 @pytest.mark.parametrize(("tool", "sent", "seen", "brought", "given"), [
     ("splunk_search", {}, *_splunk([{"job": "A", "cpu": 1.5, "end": None}]), {"whole": True, "rows": [{"job": "A", "cpu": "1.5", "end": ""}]}),
     ("splunk_search", {}, *_splunk([{"job": "A"}], truncated=True), {"whole": False, "rows": [{"job": "A"}]}),
+    ("splunk_search", {}, _splunk([])[0], _framed({"rows": [{"job": "A"}], "truncated": False}, f"\n{splunk_tool.GATEWAY_ROW_CAP_LINE}"), {"whole": False, "rows": [{"job": "A"}]}),
+    ("splunk_explore", {}, ExploreObservation(target="t", days=0, outcome="denied", code="refused_after_count", acquired_at="", body="", byte_count=0, note="Ask for less."),
+     {}, {"ok": False, "why": "too_wide", "whole": False, "told": "Ask for less."}),
+    ("splunk_explore", {}, ExploreObservation(target="t", days=0, outcome="complete", acquired_at="", body="x", byte_count=1, rows=1, received=1, note="One hour."),
+     _framed({"rows": [{"job": "A"}], "truncated": False}), {"whole": True, "rows": [{"job": "A"}], "told": "One hour."}),
     ("splunk_search", {}, *_splunk([{"job": "A"}], lag_s=60), {"whole": False, "rows": [{"job": "A"}]}),
     ("read_file", {}, GitLabRows("read_file", "p", "complete", None, "", "x", 1), _framed({"text": "a\n\nb\n", "truncated": False}),
      {"whole": True, "lines": ["a", "", "b"]}),
@@ -907,11 +926,15 @@ def _splunk(rows, truncated=False, **more):
     ("search_code", {"project": "a/b", "query": "x"}, GitLabRows("search_code", "p", "complete", None, "", "x", 1),
      _framed({"rows": [{"path": "p", "startline": 3, "data": "d", "ref": "r"}], "truncated": False}),
      {"whole": True, "next": None, "rows": [{"path": "p", "first_line": 3, "text": "d"}]}),
+    ("search_code", {"project": "a/b", "query": "x"}, GitLabRows("search_code", "p", "complete", None, "", "x", 1),  # the last page that can be asked for
+     _framed({"rows": [], "truncated": False}, "\nMore rows match."), {"whole": False, "next": None, "rows": []}),
+    ("dataset_list", {}, _obs("A.*"), {"data": {"whole": True, "rows": []}}, "not_readable"),
     ("dataset_read", {}, _obs("A.B(X)"), {"data": {"whole": False, "lines": ["a"]}}, {"whole": False, "lines": ["a"]}),
     ("dataset_read", {}, _obs("A.B(X)"), {"data": {"why": "wrong_kind"}}, "wrong_kind"),
     ("dataset_read", {}, _obs("A.B(X)"), {}, "unavailable"), ("dataset_read", {}, _obs("A.B(X)"), {"data": {"whole": True, "lines": "a"}}, "unavailable"),
     ("dataset_read", {}, _obs("A.B(X)"), {"data": {"whole": True, "lines": ["x" * 9000] * 60}}, "limit"),
     ("dataset_read", {}, _obs("A.B(X)", outcome="not_found", code="not_found"), {}, "not_readable"),
+    ("dataset_read", {}, _obs("A.B(X)", outcome="unavailable", code="not_online"), {}, "not_online"),
     ("manuals_search", {}, [_hit()], {}, {"whole": False, "rows": [
         {"document": "Synthetic Reference", "page": "1", "heading": "LFAREA", "text": "LFAREA sets the large frame area."}]}),
 ])

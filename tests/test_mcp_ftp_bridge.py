@@ -40,6 +40,7 @@ from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import (
     bridge,
     ftp_backend,
+    logon_screen,
     name_forms,
     program_text,
     refused_names,
@@ -1316,6 +1317,12 @@ def test_d6_redacts_logon_secrets_without_a_keyword(text: str, kept: list[str]) 
         "THE BASIC -\n RULES OF A USER -\n GUIDE\nUSE TOKEN +\n AND USERID -\n AS KEYS",
         "      * SECOND PASS: READ THE FILE\n/* first pass: count all members */\nsay '2nd pass: check each name'",
         '{"pass": true, "fail": 0}\n{\'password\': None}\n"token": {"type": "string"},\n"secret": "",\n"pw": []\n{"required": ["password", "user"]}\n"pwd": {\n',
+        # Words behind a word for a password that are no value of it: prose, statements, calls, constants without a secret.
+        'if key == "password":\n    handle(key)', "type the password then press enter\nPASSWORD CHANGE INTERVAL\n*   PASSWORD ***\nBasic information, basic authentication",
+        "* CHECK THE PASSWORD\n         BE    EXIT\nPASSWORD DS    CL8\nPASSWORD DC    XL8'00'\n         TM    FLAG,X'80'   PASSWORD SUPPLIED?\n         LA    1,X\n         LR    2,1\n         MVC   A,B\n         GETX  TOKEN=AREA",
+        "       05 WS-PASSWORD PIC X(8) VALUE SPACES.\n           MOVE WS-IN TO WS-PASSWORD\n       05 WS-PASSWORD-LEN PIC 99 VALUE 08.\n       05 F PIC X(9) VALUE 'PASSWORD:'.",
+        "  PW = SUBSTR(NAME,1,4);\npw = pos('A',text)\nsay 'password:'", "//PASSWORD DD DSN=A.PASSWORD(PAY01),DISP=SHR\n//S EXEC PGM=X,PARM='LIST'   the password\n//D DD SYSOUT=*",
+        '{"passwordPolicy": "strict", "db_password": null}\nPASSWORD_FILE=/run/x/y\nlogon <userid>/<password> and press enter\n- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef:',
     ],
 )
 def test_d6_leaves_ordinary_text_alone(text: str) -> None:
@@ -1338,7 +1345,7 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    *props.VALUES_OVER_CARDS, *props.VALUES_OVER_LINES, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD ~\n (~)"),
+    *props.VALUES_OVER_CARDS, *props.VALUES_OVER_LINES, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD -\n (~)"),
     # The bridge's own rules.
     ("TOKEN=(QXJZ1 -\n QXJZ2) X", "TOKEN=~\n ~ X"), ("PW= +\n (QXJZ1 -\n QXJZ2) X", "PW= ~\n (~\n ~) X"),
     ("PASSWORD - 00000100\n  QXJZ1\nPASSWORD-\n QXJZ1", "PASSWORD - 00000100\n  ~\nPASSWORD-\n ~"), ("password-\nprotected",) * 2,
@@ -1349,10 +1356,21 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
     ("curl -u \\\n \"BOB:QXJZ1 \\\n QXJZ2\" -U 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u \\\n \"BOB:~\n ~\" -U 'BOB:~\n ~' h"),
     ('{"password":\n "QXJZ1"}', '{"password":\n ~}'), ('"phrase": "a \\"QXJZ1 b"', '"phrase": ~'), ('"token": [\n "QXJZ1",\n "QXJZ2"\n]', '"token": ~\n ~\n ~\n~'),
     # Next lines that hold no value.
-    *((f"PASSWORD {mark}\n{line}", f"PASSWORD ~\n{line}") for mark, line in (
+    *((f"PASSWORD {mark}\n{line}",) * 2 for mark, line in (
         ("-", " USER(BOB)"), ("+", " &VALUE"), ("\\", "  --user bob"), ("-", "//X DD *"), ("+", "IKJ56455I BOB LOGON"),
         ("-", "ask the help desk for it"), ("-", "'HOST A-B.C':'X'"), ("-", " =C'X'"), ("+", " R1,AREA"), ("+", " 'A-B.C'  =  X"), ("-", "\n NAME(X)"))),
-    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n ~\n ~)")])
+    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n ~\n ~)"),
+    # Fields of programs that are named for a password, and a user with a password behind a slash.
+    ("  05  DB-PASSWD\n  PIC X(8)\n  VALUE 'QXJZ1'.", "  05  DB-PASSWD\n  PIC X(8)\n  VALUE ~."), ("  MOVE 'QXJZ1'\n  TO WS-PSWD.", "  MOVE ~\n  TO WS-PSWD."),
+    ("  MVC  PASSWD(8),=C'QXJZ1'", "  MVC  PASSWD(8),=C~"), ("DBPASSWD DC  CL8'QXJZ1'  SEEN", "DBPASSWD DC  CL8~  SEEN"),
+    ("//S EXEC PGM=X,PARM='DLI,USERID=BOB/QXJZ1,X'", "//S EXEC PGM=X,PARM='DLI,USERID=BOB/~,X'"),
+    # Keys that are named for a password in a part of their name, tags, and a value beside its key or below it.
+    ("DB_PASSWORD=QXJZ1\nuser: bob", "DB_PASSWORD=~\nuser: bob"), ('{"dbPassword":"QXJZ1","x":1}', '{"dbPassword":~,"x":1}'), ("<db.password>QXJZ1</db.password>", "<db.password>~</db.password>"),
+    ("db_password:\n  QXJZ1\nuser: bob", "db_password:\n  ~\nuser: bob"), ('{"password": {"type": "x", "value": "QXJZ1"}}', '{"password": {"type": "x", "value": ~}}'),
+    # What goes on over several cards of comment, or has another card in it.
+    *((f"//J JOB 1\n{sign}-----BEGIN PRIVATE KEY-----\n{card}{sign}QXJZ1\n{sign}-----END PRIVATE KEY-----\n//D DD *", f"//J JOB 1\n{sign}~\n//D DD *")
+      for sign in ("//* ", "/* ", "") for card in ("", "//* A\n", "//X DD *\n")),
+    ("//J JOB 1\n//* machine h login BOB\n//* password\n//* QXJZ1\n//D DD *", "//J JOB 1\n//* machine h login BOB\n//* password\n//* ~\n//D DD *")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
     assert shown == [line.rstrip("0123456789 ") for line in expected.replace("~", "[REDACTED]").split("\n")]
@@ -1364,9 +1382,35 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
         assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
 
 
+@pytest.mark.parametrize("name", ["FIELD_VALUE_RE", "_KEYED_RE", "_BESIDE_RE", "_TAG_RE", "_MOVED_RE", "_CONSTANT_RE", "_DOUBLED_RE", "all"])
+def test_d6_the_time_grows_with_the_length_of_the_text(name: str) -> None:
+    """Of the texts that repeat one or two parts of the rules, the slowest one: in one piece it takes about as long as in eight, for a
+    rule by itself and for all of them. Only the two are compared, so the speed of the machine plays no part."""
+    rule = getattr(logon_screen, name, None)
+    keys = ("db-password-", "DB_PASSWD", "PASSWORD=", "PW")
+    parts = (*keys, "x", "a ", "=", ":", " ", "\n", "'", '"', "(", "[", "{", "<", ">", "</", "VALUE ", " TO ", " DC ", "[REDACTED]'", "\\")
+    first = parts if rule else (*keys, "//S EXEC PGM=X,PARM='", "TOKEN=(", "//* ", "USERID=(A,")
+    shapes = [(lead, one + other) for lead in (("", "db_password=") if rule else ("//S EXEC PGM=X,PARM='",)) for one in first for other in ("", *parts)]
+
+    def seconds(shape: tuple[str, str], size: int, times: int = 1) -> float:
+        text = (shape[0] + shape[1] * size)[:size]
+        began = time.process_time()
+        for _ in range(times):
+            if rule:
+                rule.sub("", text)
+            else:
+                bridge.screen_zos_text(text, cut=True)
+                bridge.blanked_zos_text(text)
+        return time.process_time() - began
+
+    slowest = max(shapes, key=lambda shape: seconds(shape, 1000))
+    pieces, whole = zip(*((seconds(slowest, 2000, 8), seconds(slowest, 16_000)) for _ in range(5)), strict=True)
+    assert min(whole) < 3 * min(pieces), slowest
+
+
 @pytest.mark.parametrize("behind", props.OF_OTHER_RULES)
 def test_d6_no_rule_shows_what_another_hides(behind: str) -> None:
-    for key in ('"name": ', '"token": ', "CONNECT TO D 'password' = ", '\\"secret\\": "a", "pw":', '"pass": "x" '):
+    for key in ('"name": ', '"token": ', "CONNECT TO D 'password' = ", '\\"secret\\": "a", "pw":', '"pass": "x" ', "DB_PASSWORD=", '"password": {"value": ', "<password>", "05 WS-PASSWORD PIC X VALUE "):
         text = key + behind
         assert "QXJZ" not in bridge.screen_zos_text(text), key
         stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode()
@@ -1795,6 +1839,15 @@ def test_spool_window_tail_start_never_leaks_a_secret(data: st.DataObject) -> No
     assume(props.assert_no_secret_survives(body, _whole_screened(full, encoding), secret))
 
 
+def test_a_line_ahead_of_the_tail_is_never_shown_for_room_that_hidden_values_leave() -> None:
+    """The screen reads more lines than the tail has, and none of those is given."""
+    wanted = bridge._spool_budget(_SMALL_CAP)[2] + bridge.TAIL_LOOKBEHIND_BYTES
+    ring = b'd\n"password":\n ftp h\nBOB QXJZ1\nget a\nput b; \nEND\nPASSWORD=' + b"x" * (wanted - 200) + b"\n"
+    ring += props.filler(wanted - len(ring) - 10, eol=b"\n") + b"LAST LINE\n"
+    text = _assert_framed_within(_spool_out(_chunked(_spool_fake(b"log\n" * 9000 + ring), 1), max_bytes=_SMALL_CAP), _SMALL_CAP)
+    assert "QXJZ" not in text and "PASSWORD=[REDACTED]" in text and "LAST LINE" in text
+
+
 @props.property_settings(max_examples=40, deadline_ms=10000)
 @given(st.data())
 def test_spool_read_through_the_receive_never_leaks_a_secret(data: st.DataObject) -> None:
@@ -1837,7 +1890,7 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
     # Pins which families the z/OS screen redacts, so a property cannot go silently vacuous:
     # the spool and dataset properties discard a family not covered here.
     covered = props.screen_coverage(lambda raw: bridge.screen_zos_text(raw.decode("latin-1")))
-    assert covered == {name: "LWR" for name in props.FAMILIES} | {"kv_spaced": ""}
+    assert covered == {name: "LWR" for name in props.FAMILIES}
 
 
 @pytest.mark.parametrize(

@@ -307,7 +307,7 @@ class _Walk:
         return program_text.refused(answer.get("code", "program_too_large"))
 
     def text_of(self, dsn: str, member: str) -> tuple[str, bool] | bridge.ToolError:
-        """The text of one member and whether that is all of it, or an error result."""
+        """The text of one member, as its statements are read and not as it is shown, and whether that is all of it, or an error result."""
         data, size = bytearray(), 0
 
         def take(chunk: bytes) -> bool:
@@ -324,7 +324,7 @@ class _Walk:
                                            timeout_s=self.config.timeout_s, clock=self.clock) != "complete":
                 raise TimeoutError("the member did not arrive in time")
             whole = size == len(data)
-            text = bridge.screen_zos_text(data.decode(self.config.encoding, errors="replace"), cut=not whole)
+            text = bridge.blanked_zos_text(data.decode(self.config.encoding, errors="replace"), cut=not whole)
             return text if whole else text.rpartition("\n")[0], whole  # a name of which the end is missing is another name
 
         return self.ask(AskedName(bridge.canonical_dataset_name(dsn, member), dsn), read)
@@ -525,7 +525,7 @@ def rows_of(walk: _Walk) -> list[dict[str, Any]]:
 
 def give_rows(walk: _Walk, whole: bool, first: Collection[dict[str, Any]] = ()) -> None:
     def found() -> dict[str, Any]:
-        rows = [*first, *rows_of(walk)]
+        rows = [{key: bridge.marked(value) if isinstance(value, str) else value for key, value in one.items()} for one in (*first, *rows_of(walk))]
         return {"rows": rows[:ROWS_MAX], "whole": whole and len(rows) <= ROWS_MAX}
     read_rows.give(found)
 

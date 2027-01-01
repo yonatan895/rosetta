@@ -5135,3 +5135,26 @@ Nothing is removed from the extension surface.
 - More written forms of passwords are hidden in texts from z/OS.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-01 Repairs for the tools that a site writes, after a rehearsed installation
+
+- [Going back](install_and_ops.md#going-back) begins with the authors' permission for API keys, and how to see that a key is refused.
+- `site_tools.py status` names the command that shows why a tool did not pass, and ends with 0 when the tools are switched off. With `--qualify` a tool that did not pass does not change the exit code.
+- The author's program ends when its key is refused. Without tools of your own you do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2027-01-01 JCL, REXX and skeletons are read by stricter rules
+
+- A read with its members says what it searched a text for, and that it did not search one that is neither JCL, a system's start member nor REXX. Names in quoted texts and comments of REXX are no calls.
+- An ISPF skeleton is named as one and gets no steps. A `PARM` over two lines is read whole.
+- Fewer ordinary lines, and more written forms of passwords, are hidden.
+
+Nothing is removed from the extension surface.
+
+## 2027-01-01 What a site's own tools rely on is protected
+
+- Within contract 1 an update takes nothing away from the [tools that a site writes](adr/0036-site-tools.md#versions), and narrows nothing: reads and their fields, kinds of arguments, modules, sizes, the keys of the files, the commands of `site_tools.py`. Things are only added.
+- Something else needs a new number, with one release of notice before it. You do nothing.
+
+Nothing is removed from the extension surface.

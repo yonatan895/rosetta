@@ -222,6 +222,7 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "names, one character %": ({"pattern": "PROD.%EXT"}, ("PROD.TEXT  sequential", "PROD.NEXT")),
     "names, everything": ({"pattern": "PROD.**"}, (
         "PROD.MIGRATED  not on disk", "PROD.TAPE  not confirmed on disk", "PROD.VSAM  not confirmed on disk")),
+    "names of load libraries": ({"pattern": "PROD.LOAD.**"}, ("PROD.LOAD  library, on disk", "PROD.LOAD.OBJECTS  library, on disk")),
     "names, none fits": ({"pattern": "PROD.NOPE.*"}, (NOT_CATALOGED,)),
     "members": ({"library": "PROD.LIB"}, ("$GAMMA", "ALPHA", "2026/11/02 09:14", "BETA")),
     "members by prefix": ({"library": "PROD.LIB", "prefix": "$G"}, ("$GAMMA",)),
@@ -351,12 +352,15 @@ def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case
 # case -> what a tool of the site gets of it as data, on both connections (ADR-0036); "rows": the first and the last one.
 AS_DATA: dict[str, dict[str, Any]] = {
     "names, everything": {"rows": [{"name": "PROD.BIG", "kind": "sequential", "on_disk": True}, {"name": "PROD.VSAM", "kind": "", "on_disk": None}], "whole": True},
+    "names of load libraries": {"rows": [{"name": name, "kind": "library", "on_disk": True} for name in ("PROD.LOAD", "PROD.LOAD.OBJECTS")], "whole": True},
     "members": {"rows": [{"name": "ALPHA", "changed": "2026/11/02 09:14", "lines": 2}, {"name": "BETA", "changed": "", "lines": None}], "whole": True},
     "read fixed records": {"lines": ["FIRST LINE", "", "THIRD [LINE] ^ HERE", "LAST"], "whole": True},
     "lines that hold a text": {"rows": [{"number": 2996, "text": "RECORD 02996 SOME TEXT", "hit": False}, {"number": 3000, "text": "RECORD 03000 SOME TEXT", "hit": False}],
                                "last": 3000, "whole": True},
     "jobs of one name": {"rows": [{"job_name": "PAYROLL", "job_id": "JOB00123", "status": "OUTPUT", "completion": "RC=0000"},
                                   {"job_name": "PAYROLL", "job_id": "JOB00200", "status": "OUTPUT", "completion": "RC=0012"}], "whole": True},
+    "job that abended": {"rows": [{"job_name": "PAYFAIL", "job_id": "JOB00124", "status": "OUTPUT", "completion": "ABEND=0C4"}] * 2, "whole": True},
+    "job that runs": {"rows": [{"job_name": "PAYRUN", "job_id": "JOB00129", "status": "ACTIVE", "completion": ""}] * 2, "whole": True},
     "log": {"lines": ["  J E S 2  J O B  L O G  --  S Y S T E M  T E S T", *(f" MSG LINE {n:05d} OF THE LOG" for n in range(1, 6))], "gap": None, "whole": True},
     "UNIX file in EBCDIC": {"rows": [{"number": 1, "text": "export A=[1]"}, {"number": 2, "text": "echo ^"}], "last": 2, "code_page": "IBM-1047", "whole": True},
     "program, the call map": {"rows": [{"program": "QTSTPGM", "library": "PROD.LOAD", "how": "CALL", "name": "QTSTSUB", "to": "QTSTREAL", "to_library": "PROD.LOAD",
@@ -384,6 +388,13 @@ def test_a_tool_of_the_site_gets_the_same_data_on_both_connections_and_only_when
         assert (found["ftp"].pop("whole"), found["zosmf"].pop("whole")) == (False, True)
     if case not in ("job not there", "job canceled", "read past the byte limit", "log longer than the window"):
         assert found["ftp"] == found["zosmf"]
+    if case in ("read past the byte limit", "log longer than the window"):
+        for its in found.values():  # a part says so, and `gap` is the one place where lines are missing
+            numbers = [int(number[0]) for line in its["lines"] if (number := re.search(r"\d{5}", line))]
+            left_out = [at for at, (one, two) in enumerate(itertools.pairwise(numbers), 1) if two != one + 1]
+            assert its["whole"] is False and len(numbers) == len(its["lines"]) and left_out == ([its["gap"]] if "gap" in its else [])
+    if case == "directory":  # a pipe has no size
+        assert [row["size"] for row in found["ftp"]["rows"] if row["name"] in ("pipe.txt", "utf8.txt")] == [None, 13]
     if expected := AS_DATA.get(case):
         got = found["ftp"]
         assert got is not None and {**got, **({"rows": [got["rows"][0], got["rows"][-1]]} if "rows" in got else {})} == expected

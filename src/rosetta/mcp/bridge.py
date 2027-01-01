@@ -77,7 +77,10 @@ from rosetta.mcp.logon_screen import (
     VALUE_CARDS,
     VALUE_WORDS,
     hidden_to,
-    mask,
+    hide_values,
+    is_assembler,
+    redact_fields,
+    redact_keys,
     redact_logons,
     redact_operands,
 )
@@ -287,6 +290,7 @@ _PEM_PRIVATE_KEY_RE = re.compile(
 # to the text end; an END without its BEGIN redacts from the text start.
 _PEM_OPEN_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*\Z")
 _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
+PRIVATE_KEY_RULES = (_PEM_PRIVATE_KEY_RE, _PEM_OPEN_BEGIN_RE, _PEM_OPEN_END_RE)
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
@@ -303,17 +307,47 @@ _SPACE_PASSWORD_RE = re.compile(
     rf"{_VALUE}"
 )
 _AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)({TO_TOKEN})(?=[A-Za-z0-9._~+/=-]{{8}}){TOKEN}++")
+# What one of these three rules finds and is no secret as a whole: the rule stays as it is, and leaves that alone.
+_PLAIN_RE = re.compile(r"(?:[^\W\d]+(?!\w)|\d{1,4}(?!\w)|\W)*")
+_ON_NEXT_LINE_RE = re.compile(
+    r"(?i)['\"]|\(\[REDACTED\]|\S++[ \t]*+(?:\d{8}[ \t]*+)?(?:\n|\Z)|(?=\S*[A-Z])(?=\S*\d)\S{4}")
+_LABELLED_RE = re.compile(rf"(?i)(?<=\n){logon_screen.LABELLED}")
+_BASIC_WORD_RE = re.compile(r"(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,15})(?:[-/.]+[a-z]{0,15})*")
+_TOKEN_OPERAND_RE = re.compile(r"TOKEN=[A-Z@#$]{1,8}")
+
+
+def _no_secret(match: re.Match[str], *, assembler: bool) -> bool:
+    text, at, end = match.string, match.end(match.lastindex or 0), match.end()
+    if end - at > logon_screen.SHORT:
+        return False
+    if match.re is _AUTH_SCHEME_RE:
+        return match[1].lower() == "basic" and _BASIC_WORD_RE.fullmatch(text, at, end) is not None
+    if match.re is _KV_SECRET_RE:
+        # In a program of assembler language an operand that names a field.
+        return assembler and _TOKEN_OPERAND_RE.fullmatch(match.group()) is not None or (
+            logon_screen.NO_VALUE_RE.match(text, at) is not None and _PLAIN_RE.fullmatch(text, at, end) is not None)
+    if logon_screen.names_a_card(text, match.start(), at):
+        return True
+    if match[2].isspace() and "\n" in match[2]:
+        # A password stands alone there, is quoted, or has digits and is no label of a statement in or below a remark of assembler language.
+        remark = assembler or text.startswith("*", text.rfind("\n", max(0, match.start() - 80), match.start()) + 1)
+        if _ON_NEXT_LINE_RE.match(text, at) is None or (remark and _LABELLED_RE.match(text, at)):
+            return "\n" not in text[at:end]
+    found = logon_screen.NO_PASSWORD_RE.match(text, at)
+    return found is not None and (found.end() == end or _PLAIN_RE.fullmatch(text, at, end) is not None)
+
+
 # Spool text imitating the bridge's own window markers.
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
 # A key up to where its value may start, and the rules that can run on from it over a line end.
 _TO_VALUE = r"(?:[\s=:(+\\-]++|\d{8}(?=\s))*+"
-_KEY_RE = re.compile(rf"(?i)(?:{VALUE_WORDS}|{KEY_WORDS}){_TO_VALUE}")
-_OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES, _QUOTED_KEY_RE)
+_KEY_RE = re.compile(rf"(?i)(?:{VALUE_WORDS}|{KEY_WORDS}|{logon_screen.PASSWORD_STEMS}){_TO_VALUE}")
+_OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES, _QUOTED_KEY_RE, *logon_screen.KEYS_OVER_LINES)
 # The cut start of a tail ring, whose keyword may be lost: a line of two words at most, and the lines
 # that a continuation mark or a comma leaves open or that a JCL card continues in column 16, as it
-# does a quoted value.
+# does a quoted value. The clauses of a field of COBOL follow its name on lines of their own.
 _CUT_START_RE = re.compile(
-    rf"(?:[ \t]*+(?:\S++[ \t]*+){{0,2}}\n)?(?:[^\n]*\\{logon_screen.CARD_END})*+"
+    rf"(?:[ \t]*+(?:\S++[ \t]*+){{0,2}}\n(?:[ \t]*+(?:PIC|VALUE)\b[^\n]*\n)*+)?(?:[^\n]*\\{logon_screen.CARD_END})*+"
     rf"(?:[^\n]*[-+,]{logon_screen.CARD_END}|[^\n]*\n(?=// {{13}}\S)){{0,{VALUE_CARDS}}}{_TO_VALUE}"
 )
 
@@ -1041,6 +1075,48 @@ def screen_zos_text(text: str, *, cut: bool = False) -> str:
     return _redact_zos_text(_normalize_zos_text(text), cut=cut)
 
 
+# One hidden character of a text that is read for its statements. No text that is shown has it: every screen makes the mark of a run of them.
+_HIDDEN = chr(0xE000)
+_HIDDEN_RE = re.compile(rf"{_HIDDEN}(?:[{_HIDDEN}'(), ]*{_HIDDEN})?")
+
+
+def marked(text: str) -> str:
+    return _HIDDEN_RE.sub(logon_screen.REDACTED, text)
+
+
+def blanked_zos_text(text: str, *, cut: bool = False) -> str:
+    """For a reader of statements: the same rules hide their values here too, but each character in its place, and the apostrophes,
+    brackets, commas and blanks among them stay. Of a value over statements of JCL, each of these is screened by itself. So the
+    statements are those of the text as it stands."""
+    lines = _normalize_zos_text(text)
+    shown = _redact_zos_text(lines, cut=cut, statements=True)
+    if shown.count("\n") != lines.count("\n"):
+        return shown
+    return "\n".join(map(_blanked, lines.split("\n"), shown.split("\n"), strict=True))
+
+
+def _blanked(line: str, shown: str) -> str:
+    """A part between two marks is kept only where it can stand at one place alone."""
+    if line == shown:
+        return line
+    first, *parts, last = shown.split(logon_screen.REDACTED) if logon_screen.REDACTED in shown else ("", "")
+    if not (line.startswith(first) and line.endswith(last) and len(first) + len(last) <= len(line)):
+        first, parts, last = "", [], ""
+    low, high = len(first), len(line) - len(last)
+    kept = set(range(low)) | set(range(high, len(line)))
+    left, right = list[int](), list[int]()
+    for part in parts:
+        left.append(line.find(part, low, high))
+        low = max(low, left[-1] + len(part))
+    for part in reversed(parts):
+        right.append(line.rfind(part, len(first), high))
+        high = max(right[-1], len(first))
+    for part, one, other in zip(parts, left, reversed(right), strict=True):
+        if one == other >= 0:
+            kept.update(range(one, one + len(part)))
+    return "".join(char if at in kept or char in "'(), \t" else _HIDDEN for at, char in enumerate(line))
+
+
 def _normalize_zos_text(text: str) -> str:
     """Line ends to `\\n`; C0/C1 control and format/bidi characters dropped."""
     normalized = (
@@ -1056,17 +1132,21 @@ def _normalize_zos_text(text: str) -> str:
     )
 
 
-def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) -> str:
+def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False, statements: bool = False) -> str:
     """The `screen_zos_text` redactions over already-normalized text; `leading` and `cut` say
-    that the file goes on before the text's start or after its end."""
-    cleaned = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", cleaned)
-    cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
-    cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
-    cleaned = redact_operands(cleaned, leading=leading, cut=cut)
+    that the file goes on before the text's start or after its end, `statements` that no statement of JCL is part of a value."""
+    cleaned = marked(cleaned) if _HIDDEN in cleaned else cleaned
+    for rule in PRIVATE_KEY_RULES:
+        cleaned = hide_values(rule, cleaned, statements=True) if statements else rule.sub(logon_screen.REDACTED, cleaned)
+    cleaned = redact_operands(cleaned, leading=leading, cut=cut, statements=statements)
+    assembler = is_assembler(cleaned)
     for rule in (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE):
-        cleaned = rule.sub(mask, cleaned)
-    # Last, so that it takes no word away that another rule needs: it can only hide more.
-    return _QUOTED_KEY_RE.sub(mask, redact_logons(cleaned, leading=leading, cut=cut))
+        cleaned = hide_values(rule, cleaned, functools.partial(_no_secret, assembler=assembler), statements=statements)
+    cleaned = redact_logons(cleaned, leading=leading, cut=cut, statements=statements)
+    cleaned = hide_values(_QUOTED_KEY_RE, cleaned, logon_screen.opens_a_block, statements=statements)
+    # Each rule above sees the whole text. Those of names come last, so that they take no word away that another rule needs, and they
+    # give back what they take of a statement of JCL: they can only hide more.
+    return redact_keys(redact_fields(cleaned, cut=cut), cut=cut)
 
 
 def frame_untrusted_observation(
@@ -1258,9 +1338,10 @@ def _tail_start(text: str) -> int:
     return len(text)
 
 
-def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None) -> str:
+def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None, *, wanted: int | None = None) -> str:
     """Decode and screen an evicted tail ring from `_tail_start`; with `keys`, a private key
-    open at the tail start is redacted to its END line (or the tail end) as whole-file is."""
+    open at the tail start is redacted to its END line (or the tail end) as whole-file is. Of
+    the lines ahead of the last `wanted` bytes, which the screen alone reads, none is given."""
     if keys is None:
         decoded = codecs.getincrementaldecoder(encoding)(errors="replace").decode(raw, final=True)
     else:
@@ -1274,7 +1355,10 @@ def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None) -> str
         if keys.open:
             end = _PEM_END_RE.search(rest)
             lead, rest = "[REDACTED]", rest[end.end() :] if end else ""
-    return _neutralized_part(lead + _redact_zos_text(rest, leading=True))
+    screened = _neutralized_part(lead + _redact_zos_text(rest, leading=True))
+    if wanted is None:
+        return screened
+    return "".join(_LINE_RE.findall(screened)[-1 - text.encode("utf-8")[-wanted:-1].count(b"\n") :])
 
 
 def steps_told(ends: StepEnds, config: FTPConfig, *, running: bool, files: int = 1) -> list[str]:
@@ -1332,7 +1416,7 @@ def _spool_window(
             "stream_complete": False,
         }
         return body, fields, f"window=head-only read_bytes={capture.total}"
-    tail = _keep_last_lines(_screen_tail(tail_raw, encoding, capture.keys), tail_budget)
+    tail = _keep_last_lines(_screen_tail(tail_raw, encoding, capture.keys, wanted=tail_budget), tail_budget)
     return _head_tail_window(head, tail, capture.total)
 
 

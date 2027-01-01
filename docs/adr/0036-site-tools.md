@@ -159,6 +159,14 @@ UNIX files, call maps, GitLab, the manuals and the general Splunk search (2026-1
 A new read of Rosetta is considered for this contract in the same change. Within a number, things are only added. A new number gives one release of notice in `check` and `status`; then the old tools are left out. Tests hold each field on both connections, FTP
 and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 
+`tests/test_site_tool_contract.py` holds the code to what was published of contract 1, and runs whole tools with their cases as they were:
+
+- **Added:** a read, an argument that may be left out, a field that old cases may lack, a word, a code of `why`, a greater size, a command. It needs only the refresh that the test names.
+- **Never within a number,** with or without a release note: anything taken away, renamed or narrowed. That is also a new argument that a read needs, a value that may now be unknown,
+  a smaller size, or another sentence for a read that failed, which cases quote.
+
+**Not built:** the release of notice. It must be built together with the first number 2; until then the test refuses another number.
+
 ## Refused
 
 - **Plugins inside the agent:** one import has its keys and every user's turn.
@@ -180,9 +188,9 @@ and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 |---|---|---|
 | `dataset_read` | `dataset` | `lines`: texts |
 | `dataset_lines` | `dataset`, `find` (1 to 3 texts) or `from_line` or both | `rows`: `number`, `text`, `hit` (holds a text; else within 3 lines of one); `last`: last line looked at, go on at `last + 1`. With `find` at most 200 rows |
-| `dataset_list` | `pattern` | `rows` by name: `name`, `kind` (`library`, `sequential`, `""`), `on_disk` (`None`: unknown) |
+| `dataset_list` | `pattern` | `rows` by name: `name`, `kind` (`library`, `sequential`, `""`; [not closed](#open-words)), `on_disk` (`None`: unknown) |
 | `member_list` | `library`, `prefix`? | `rows`, newest first: `name`, `changed` (`YYYY/MM/DD HH:MM` or `""`), `lines` (or `None`) |
-| `job_status` | `job_id`, or `job_name` and `owner`? | `rows`, as z/OS lists them: `job_name`, `job_id`, `status` (`INPUT`, `HELD`, `ACTIVE`, `OUTPUT`, `UNKNOWN`), `completion` (`RC=0004`, `ABEND=0C7`, else as listed; `""`: none). No date or order: the last run cannot be told |
+| `job_status` | `job_id`, or `job_name` and `owner`? | `rows`, as z/OS lists them: `job_name`, `job_id`, `status` (`INPUT`, `HELD`, `ACTIVE`, `OUTPUT`, `UNKNOWN`; [not closed](#open-words)), `completion` (`RC=0004`, `ABEND=0C7`, else as listed; `""`: none). No date or order: the last run cannot be told |
 | `jes_spool_read` | `job_id`, `ddname` (`JESMSGLG`, `JESYSMSG`) | `lines`: of a long log the first and the last; `gap`: how many stand before the part left out (`None`: nothing is) |
 | `splunk_search` | `template`, `parameters`: its own, with `earliest`, `latest` (`-4h`, `-1d@d`, `now`), `rows`?; of an SMF search `days` instead | `rows`: the columns of the template's search, as texts. At the row limit (at most 200) or 64 KB not `whole` |
 | `splunk_explore` | `form` (`rows`, `top`, `over_time`, `seen`, `compare`, `around`) and the parts it takes in the [general search](0015-splunk-gateway-over-splunk-mcp.md) | `rows`: the columns of the search, as texts. Without a row, at its row limit or with events left out, not `whole` |
@@ -199,6 +207,8 @@ A case that gives a number and says nothing of `whole` reads as not `whole`.
 
 <a id="rows-of-a-map"></a>**Rows of a map.** Of a call inside the same module `to` is that program itself and `name` the place in it. A program that a launcher such as IKJEFT01 starts is a row of the step with `EXEC`.
 
+<a id="open-words"></a>**Open words.** The words of `dataset_list.kind` and `job_status.status` are no closed list: a tool has to expect another one.
+
 Every read of z/OS also takes `system`; without it, the system of the question. A Splunk search that takes one has it among its `parameters`. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
 same in every run, in UTC; z/OS times are local.
 
@@ -207,15 +217,17 @@ same in every run, in UTC; z/OS times are local.
 sentence. So does an empty `lines` or `rows` of a read that is not `whole`, unless it asked `.whole`. *Not caught:* code that asks and ignores the reply, or concludes from part of
 the rows. Only the reader's line warns.
 
-**`why`** is one of eight: `not_readable` (it does not exist, or the user may not read it), `refused` (Rosetta did not send it: a list, a form, the names), `wrong_kind` (a library, a directory, no text), `not_one` (several steps of that name),
-`not_online`, `limit` (no read or no time left, or too large), `too_wide` (the search would read too many events; `told` says what may pass), `unavailable` (no answer from the source). z/OS has one reply for "not found" and "not permitted": `ok` is false and no tool can tell which. A `dataset_list`, `job_status`, `list_repository_tree` or `manuals_search` without a row counts as that reply; an answered search
+**`why`** is one of eight: `not_readable` (it does not exist, or the user may not read it), `refused` (Rosetta did not send it: a name or a value that cannot be, or that is not allowed), `wrong_kind` (something that this read does not take), `not_one` (several steps of that name),
+`not_online` (or its entry does not say), `limit` (no read or no time left, or too large), `too_wide` (the search would read too many events; `told` says what may pass), `unavailable` (no answer, or none that can be used).
+
+**One reply.** The first six reads of the table take any name of 1 to 64 characters; one that cannot be is `refused`. z/OS has one reply for "not found" and "not permitted": `ok` is false and no tool can tell which. A `dataset_list`, `job_status`, `list_repository_tree` or `manuals_search` without a row counts as that reply; an answered search
 without a row is `ok`, but from `splunk_explore` not `whole`: it proves nothing.
 
 **Modules,** loaded before the filter: re, json, datetime, calendar, time, decimal, fractions, math, statistics, collections, itertools, functools, operator, string, textwrap, unicodedata, difflib,
 bisect, heapq, dataclasses, enum, typing, copy, struct, binascii, base64, hashlib, zlib, csv, io.
 `check` refuses others. **Codecs:** ascii, latin-1, utf-8, utf-16, cp1252, cp1255, and EBCDIC cp037, cp273, cp424, cp500, cp1026, cp1140. Python has no cp1047.
 
-**Example** (*tried*). With no generation shown `.rows` ends it: "there is none, or the user may not see it". In a case `question` is how a user would ask it (one line, 300 characters, may be left out); a read is `ok` and `whole` unless it says otherwise; `now` (`2026-01-28T09:30:00`) sets `reads.now`.
+**Example** (*tried*). With no generation shown `.rows` ends it: "there is none, or the user may not see it". In a case `question` is how a user would ask it (one line, 300 characters, may be left out); a read is `ok` and `whole` unless it says otherwise; `now` (`2026-01-28T09:30:00`) sets `reads.now`, else it is `2026-01-01T00:00:00`.
 
 ```yaml
 contract: 1
