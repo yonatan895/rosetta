@@ -5135,3 +5135,11 @@ Nothing is removed from the extension surface.
 - More written forms of passwords are hidden in texts from z/OS.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-01 Repairs for the tools that a site writes, after a rehearsed installation
+
+- [Going back](install_and_ops.md#going-back) begins with the authors' permission for API keys, and how to see that a key is refused.
+- `site_tools.py status` names the command that shows why a tool did not pass, and ends with 0 when the tools are switched off. With `--qualify` a tool that did not pass does not change the exit code.
+- The author's program ends when its key is refused. Without tools of your own you do nothing.
+
+Nothing is removed from the extension surface.

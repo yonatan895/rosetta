@@ -958,6 +958,7 @@ class Namespace:
 
     def __init__(self, folder: Path) -> None:
         self.folder, self.config, self.on, self.count = folder, None, True, 0
+        self.agent_env = [{"name": "SITE_TOOLS_URL", "value": "http://rag-site-tools:8090"}]  # as the chart gives it while the tools are on
         self.runner = service.Runner(folder, "r1")
         self.runner.ways_out = []
         self.agent = {"reads": list(contract.READS)}
@@ -988,7 +989,8 @@ class Namespace:
         if words[0] == "get":
             if self.away:
                 return done(err=b"no answer in time")
-            found = self.config if words[1] == "configmap" else {"kind": "Deployment"} if self.on else None
+            agent = {"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": self.agent_env}]}}}}
+            found = self.config if words[1] == "configmap" else agent if words[2] == "rag-agent" else {"kind": "Deployment"} if self.on else None
             return done(json.dumps(found).encode() if found else b"")
         if words[0] == "exec":
             return done(b"  " + json.dumps(self.ask(words[-1], given)).encode())
@@ -1060,6 +1062,13 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
     assert f"The core's qualification with these tools offered: not run. To run it: {site_tools.SELF} deploy {commit[:12]} {where} --qualify\n" in out
     # Whoever may read the ConfigMap learns where, and nothing of the recorded data.
     assert json.loads(namespace.config["metadata"]["annotations"]["rosetta.site-tools/left-out"]) == [{"tool": "site_wrong", "where": "cases.yaml line 1"}]
+    # status does not know the words. The command that it names finds them, whatever lies in DIR by now.
+    (clone.folder / "site_wrong/cases.yaml").write_bytes(cases)
+    live = namespace.config["data"]
+    assert site_tools.main(["status"]) == 0
+    _, command = capsys.readouterr().out.split(f"site_wrong: not live, cases.yaml line 1 did not pass. To see why: {site_tools.SELF} ")
+    assert site_tools.main(command.split(",")[0].replace("DIR", where).split()) == 1
+    assert re.search(r"site_wrong: NOT live\n    cases.yaml line 1: .*PGM=TEN", capsys.readouterr().out) and namespace.config["data"] == live
 
     shutil.rmtree(clone.folder / "site_total")
     (clone.folder / "site_total").symlink_to("site_compare")
@@ -1089,7 +1098,8 @@ def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clo
     form, program, cases = USEFUL["site_compare"]
     first, *more = json.loads(cases)
     cases = json.dumps([first, {**first, "question": "What differs?"}, {**first, "question": "Later?"}, *more]).encode()
-    commit = clone({"site_compare": (form, program, cases), "site_total": USEFUL["site_total"]})
+    wrong = (b"no form", program, cases)  # one that does not pass is named, and leaves the exit code to the comparison
+    commit = clone({"site_compare": (form, program, cases), "site_total": USEFUL["site_total"], "site_wrong": wrong})
     _git(clone.folder, "remote", "set-head", "origin", "--auto")
     assert site_tools.main(["deploy", commit, str(clone.folder), "--qualify", "--model-id", "coder"]) == exit_code
     (live,), words = asked, (tmp_path / "words").read_text().splitlines()
@@ -1098,6 +1108,7 @@ def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clo
     assert json.loads((tmp_path / "sent").read_text()) == {"tools": live, "questions": [{"tool": "site_compare", "question": "What differs?", "arguments": first["arguments"]}]}
     assert set(live) == {"site_compare", "site_total"} == {one["name"] for one in namespace.runner.tools()["tools"]}
     out = capfd.readouterr().out
+    assert out.endswith("Not live, for they did not pass: site_wrong\n")
     assert said in out and ("no result. The tools are live all the same\n" in out) is (exit_code == 3) and "not run" not in out
 
 
@@ -1115,10 +1126,11 @@ def test_a_folder_with_a_name_that_no_tool_may_have_stops_no_other_tool(clone, n
     assert out.startswith("Not looked at: examples. The folder of a tool has a name that begins with site_\n") and "docs" not in out
     assert site_tools.main(["deploy", clone({"site_total": USEFUL["site_total"]}), str(clone.folder)]) == 0  # examples/ is nothing to correct
     assert site_tools.main(["check", str(clone.folder)]) == 0
-    assert "Not looked at: examples." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Not looked at: examples." in out and "\n1 tool, all cases passed; " in out
 
 
-def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, capsys):
+def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, monkeypatch, tmp_path, capsys):
     where = str(clone.folder)
     first = clone({"site_compare": USEFUL["site_compare"]})
     _git(clone.folder, "remote", "set-head", "origin", "--auto")
@@ -1134,6 +1146,12 @@ def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, capsys):
     for wrong, told in (("main", "7 or more of its digits"), ("0" * 40, "fetch origin")):
         assert site_tools.main(["deploy", wrong, where]) == 2
         assert told in capsys.readouterr().err
+    with monkeypatch.context() as other:  # typed in the folder of the release, or with a folder that is no clone: nobody is sent to fetch there
+        other.chdir(site_tools.ROOT)
+        for folder in ([], [str(tmp_path)]):
+            assert site_tools.main(["deploy", first, *folder]) == 2
+            told = capsys.readouterr().err
+            assert f"is no clone of the project with the tools. Name its folder: {site_tools.SELF} deploy {first} DIR" in told and "fetch" not in told
     assert namespace.config is None
     # git may be told to show another object in the place of one; the bytes of the commit stay what they are.
     _git(clone.folder, "replace", f"{first}:site_compare/tool.py", f"{inside}:site_total/tool.py")
@@ -1230,8 +1248,19 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     namespace.runner.no_walls = runs.NO_WALLS_TOLD
     monkeypatch.setattr(runs, "walls", lambda: runs.NO_WALLS_TOLD)
     assert "ask the platform team which seccomp profile the pod gets" in status()[1]
-    namespace.on = False
-    assert "SITE_TOOLS_ENABLED is off" in status()[1]
+    namespace.on = False  # a pod that is missing is a fault; one that the last deploy was told to leave out is none
+    namespace.write({"metadata": {}, "data": {"site_x.tool.yaml": "x"}})
+    code, out = status()
+    assert code == 1 and "has no rag-site-tools. Run airgap:deploy" in out
+    namespace.agent_env = []
+    code, out = status()
+    assert code == 0 and "switched off: SITE_TOOLS_ENABLED was not true at the last airgap:deploy" in out
+
+    read, closed = os.pipe()  # status | head
+    os.close(read)
+    with open(closed, "wb") as gone:
+        done = subprocess.run([sys.executable, site_tools.__file__, "status"], env={**os.environ, "NAMESPACE": "ns", "KC": "true"}, stdout=gone, stderr=subprocess.PIPE, check=False)
+    assert done.stderr == b""
 
 
 # ---- author and try
@@ -1362,14 +1391,17 @@ def test_an_authors_key_stays_in_one_process_and_sends_nothing_but_drafts(lent, 
             assert json.loads(site_tools._all(end, 10_000, 10))["code"] in ("no_draft", "too_large"), raw[:60]
     assert len(web.asked) == 1
 
-    # No word of a server is shown, a key follows no redirect, and one that is not known any more ends the program.
-    for status, told in ((302, "HTTP 302"), (400, "The usual cause .* Rosetta - Medium.* tell the operators"), (403, "may make keys"), (500, "HTTP 500"), (401, "does not know this API key")):
+    # No word of a server is shown, a key follows no redirect, and one that is refused ends the program, which says why.
+    web.answers = [401]
+    assert "does not know this API key" in site_tools.Sender(f"https://localhost:{web.server_port}", KEY, str(web.ca)).send("x")["told"]
+    for status, told in ((302, "HTTP 302"), (400, "The usual cause .* Rosetta - Medium.* tell the operators"), (500, "HTTP 500"), (403, "may make keys")):
         web.answers = [status]
         code, said = run()
         assert code == 2 and re.search(told, said.err) and "upstream" not in said.err
     assert [one[0] for one in web.asked] == ["/api/chat/completions"] * 6
     shown = lent.until("Nobody can use the key here any more")
     assert lent.process.wait(10) == 0 and not lent.path.exists()
+    assert "Open WebUI refused the key. Its owner must be in a group that may make keys, and the operator must have named authors" in shown
     assert "site_draft abcdef123456: answered" in shown and shown.count("not a draft: no_draft") == 10
     assert not any(word in shown for word in (KEY, "secret-word", "A.B", "upstream"))
     assert run()[1].err.startswith("site_tools.py: nobody lends the right to try drafts here")
@@ -1404,6 +1436,12 @@ def test_an_author_is_told_what_is_in_the_way(tmp_path, monkeypatch, capsys):
     with site_tools.listening(str(path), mine) as door:  # nobody sends anything until the time is over
         began = time.monotonic()
         assert site_tools.lend(door, None, began + 0.05) == "8 hours are over." and time.monotonic() < began + 3
+        for code in ("http_401", "http_403", "key_too_old"):  # a key that nobody takes any more is not held longer
+            with socket.socket(socket.AF_UNIX) as end:
+                end.connect(str(path))
+                end.sendall(json.dumps({"name": "site_draft", "files": ["", ""], "arguments": {}, "question": ""}).encode())
+                end.shutdown(socket.SHUT_WR)
+                assert site_tools.lend(door, SimpleNamespace(send=lambda _, code=code: {"code": code, "told": f"why: {code}"}), time.monotonic() + 1) == f"why: {code}"
     with socket.socket(socket.AF_UNIX) as other:
         other.bind(str(path))
         other.listen()

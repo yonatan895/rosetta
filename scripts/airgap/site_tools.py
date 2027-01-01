@@ -29,7 +29,7 @@ takes drafts and nothing else, sends each with the key, and hands back the answe
 cases.yaml as a case, so that `check` then repeats this call without the mainframe. What was read is data of the site: it stands in the
 terminal and in that file. The rights are those of the person: z/OS and the logs see their reads.
 
-Exit 1: something is to be corrected. Exit 2: nothing could be checked, or nothing was changed. Exit 3: the tools are live, and --qualify has no result.
+Exit 1: something is to be corrected; with --qualify only that a row is lost. Exit 2: nothing could be checked, or nothing was changed. Exit 3: the tools are live, and --qualify has no result.
 Standard library, and PyYAML for `new` and `check`; Python 3.9.
 """
 
@@ -49,6 +49,7 @@ import pwd
 import re
 import resource
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -393,7 +394,7 @@ def check(project: Path, base: str, compare: bool) -> int:
             return 1
     else:
         path.write_text(page, encoding="utf-8")
-    print(f"{len(names)} tools, all cases passed" + ("" if compare else f"; {path} is written"))
+    print(f"{count(len(names))}, all cases passed" + ("" if compare else f"; {path} is written"))
     return 0
 
 
@@ -429,11 +430,11 @@ class Cluster:
         except OSError as error:
             raise Refused(f"{self.kc} cannot be run: {error.strerror}") from None
 
-    def get(self, kind: str) -> dict[str, Any]:
-        """The object named rag-site-tools; {} where there is none."""
-        done = self.call("get", kind, NAMED, "--ignore-not-found", "-o", "json")
+    def get(self, kind: str, name: str = NAMED) -> dict[str, Any]:
+        """The object of this name; {} where there is none."""
+        done = self.call("get", kind, name, "--ignore-not-found", "-o", "json")
         if done.returncode:
-            raise Refused(f"{kind} {NAMED} cannot be read: {said(done)}")
+            raise Refused(f"{kind} {name} cannot be read: {said(done)}")
         found: dict[str, Any] = json.loads(done.stdout or b"{}")
         return found
 
@@ -477,6 +478,9 @@ def of_commit(project: Path, asked: str) -> tuple[str, str, dict[str, list[bytes
         raise Refused(f"there is no folder {project}")
     if not re.fullmatch(r"[0-9a-f]{7,64}", asked):
         raise Refused("name the commit by 7 or more of its digits, as the merge request shows it")
+    top = _git(project, "rev-parse", "--show-toplevel")
+    if not top or (Path(os.fsdecode(top).rstrip("\n")) / "scripts/airgap/site_tools.py").is_file():  # a fetch there would fetch the release
+        raise Refused(f"{'this folder' if project == Path() else project} is no clone of the project with the tools. Name its folder: {SELF} deploy {asked} DIR")
     commit = (_git(project, "rev-parse", "--verify", "--quiet", f"{asked}^{{commit}}") or b"").decode().strip()
     if not commit:
         raise Refused(f"{project} has no commit {asked}. Run: git -C {project} fetch origin")
@@ -637,7 +641,7 @@ def deploy(asked: str, project: Path, qualify: bool = False, model_id: str = "")
             for _, text in wrong[:TOLD_MAX]:
                 print("    " + contract.visible(text.replace("\n", " ")), flush=True)
             if len(wrong) > TOLD_MAX:
-                print(f"    and {len(wrong) - TOLD_MAX} more: {SELF} check DIR names all")
+                print(f"    and {len(wrong) - TOLD_MAX} more: {SELF} check names all in a clone with {commit[:12]} checked out")
             left_out.append({"tool": contract.visible(name), "where": contract.visible(wrong[0][0])})
         else:
             assert not isinstance(files, str)
@@ -655,7 +659,10 @@ def deploy(asked: str, project: Path, qualify: bool = False, model_id: str = "")
         print(f"The core's qualification with these tools offered: not run. To run it: {SELF} deploy {commit[:12]} {project} --qualify")
     wait_until_seen(cluster, offered)
     if qualify:
-        return max(qualified(cluster, offered, questions, model_id), 1 if left_out else 0)
+        code = qualified(cluster, offered, questions, model_id)
+        if left_out:
+            print(f"Not live, for they did not pass: {', '.join(one['tool'] for one in left_out)}")
+        return code
     return 1 if left_out else 0
 
 
@@ -707,15 +714,19 @@ def told_of_walls(runner: Mapping[str, Any]) -> str:
 
 
 def status() -> int:
-    """What a person needs to know, a line for each fact. 0 when every tool that is live is offered."""
+    """What a person needs to know, a line for each fact. 0 when every tool that is live is offered, or the tools are switched off."""
     cluster = Cluster()
     config, there = cluster.get("configmap"), cluster.get("deployment")
     live, commit = live_of(config), note_of(config, "commit")
     print("Live set: " + (f"{count(len(live))} of commit {commit[:12] or 'unknown'}" if live else "none"))
     for name, where in left_out_of(config):
-        print(f"  {name}: not live, {where} did not pass. site_tools.py check says more")
+        print(f"  {name}: not live, {where} did not pass. To see why: {SELF} deploy {commit or 'COMMIT'} DIR, which judges that commit again")
     if not there:
-        print(f"Offered: none. Namespace {cluster.namespace} has no {NAMED}: SITE_TOOLS_ENABLED is off, or airgap:deploy has not run since")
+        agent_ = cluster.get("deployment", "rag-agent")
+        if agent_ and '"SITE_TOOLS_URL"' not in json.dumps(agent_.get("spec")):
+            print("Offered: none, for they are switched off: SITE_TOOLS_ENABLED was not true at the last airgap:deploy")
+            return 0
+        print(f"Offered: none. Namespace {cluster.namespace} has no {NAMED}. Run airgap:deploy")
         return 1 if live else 0
     runner = cluster.ask("tools")
     if "code" in runner:
@@ -904,7 +915,7 @@ def lend(door: socket.socket, sender: Sender, until: float) -> str:
             print(contract.visible(f"{time.strftime('%H:%M:%S')}  {name or 'not a draft'}{f' {version[:16]}' if version else ''}: {came[:40]}"), flush=True)
             end.settimeout(30.0)
             end.sendall(json.dumps(answer).encode())
-        if answer.get("code") in ("http_401", "key_too_old"):
+        if answer.get("code") in ("http_401", "http_403", "key_too_old"):
             return str(answer["told"])
     return f"{HOURS} hours are over."
 
@@ -1167,4 +1178,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["status"]:  # `status | head` ends quietly
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     sys.exit(main())

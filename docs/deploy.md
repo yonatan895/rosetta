@@ -2099,9 +2099,9 @@ can stop the agent; nor a release, where the quota has [room for it](#site-tools
 
    With `--qualify` it then takes an hour or more to see whether the tools [draw the model away](eval.md#site-tools-comparison) from ours; do that for a new tool or a changed description.
    A folder whose name does not begin with `site_` is no tool: if it looks like one, as `examples/` with a `tool.py`, it is named and left alone.
-3. **Look.** `python3 scripts/airgap/site_tools.py status` says what is offered, what is not and why. Exit 0: every live tool is offered.
-4. **After each release, and after a way back,** no such tool is offered until you run `deploy` again. The last line of `airgap:deploy` has the command; run it when `prove.sh` says PROVED.
-5. **Take away.** `site_tools.py deploy --none` takes all tools away, also while the pod does not run. `SITE_TOOLS_ENABLED=false` and a deploy remove the pod.
+3. **Look.** `python3 scripts/airgap/site_tools.py status` says what is offered, what is not and why. Exit 0: every live tool is offered, or they are switched off.
+4. **After each other release,** also on a way back, no such tool is offered until you run `deploy` again. The last line of `airgap:deploy` has the command; run it when `prove.sh` says PROVED. Only the release that judged the live set offers it at once when it comes back.
+5. **Take away.** `site_tools.py deploy --none` takes all tools away, also while the pod does not run. `SITE_TOOLS_ENABLED=false` and a deploy remove the pod; the live set stays for when you turn it on again.
 
 The two commands need `kubectl` or `oc` with the rights to run `exec` in pods and to write ConfigMaps, and the namespace from `NAMESPACE` or the operator file. Whoever has these rights can also
 change the live tools without a review, so give them to nobody for this alone. `SITE_TOOL_GROUPS` keeps the tools to some [groups](#tool-groups).
@@ -2111,7 +2111,8 @@ change the live tools without a review, so give them to nobody for this alone. `
 works on. Off until you name authors.
 
 1. Set `SITE_TOOL_AUTHOR_GROUPS='CORP\tool-authors'` ([names](#user-group-names)), validate and deploy. The [signed group statement](#tool-groups) is needed.
-2. In Open WebUI an admin gives this group, and no other, the permission for API keys (Admin Panel, Users, Groups). The group also needs [access](#owui-model-rows) to Rosetta – Medium, with which every draft is sent.
+2. In Open WebUI an admin creates a group with exactly the provider's name (Admin Panel, Users, Groups) and gives it, and no other, the permission for API keys. The group also needs [access](#owui-model-rows) to Rosetta – Medium, with which every draft is sent. Then the author signs in anew, which makes them a member.
+   "API key creation is not allowed in the environment" means that they are in no group with the permission; there is no setting to change.
 3. The author makes a key (Settings, Account) and runs this at a terminal on the machine of the model. The key is typed, stays in memory and is shown nowhere:
 
    ```sh
@@ -2122,8 +2123,9 @@ works on. Off until you name authors.
    x86-64, Python 3.9 or later with PyYAML, and a clone of this release. Everybody may write to `/tmp`: where strangers have accounts, name a folder of the author's, which GROUP may enter, with `--socket` in both commands.
 4. The model runs `python3 scripts/airgap/site_tools.py try FOLDER NAME=VALUE`. It prints the text and writes the reads as a case into `cases.yaml`, which then holds data of the site: all readers of the project see it.
    The case expects the tool's own text until somebody corrects it, and `review.md` says so. A corrected case is kept.
-5. <a id="site-tool-drafts-off"></a>**Turn off,** and before a way back to a release without drafts: first an admin takes the permission for API keys from the group in Open WebUI, which ends its keys at once; an author who is an admin deletes their key. Then remove `SITE_TOOL_AUTHOR_GROUPS` and
-   deploy. In the other order the keys live on with no end and open more than before: their owners' settings, a personal model key among them. `airgap:deploy` without authors names a group's permission that is left; an older release does not. One given to all users it cannot see: Open WebUI has that in memory alone, until its pod is replaced, as this deploy does.
+5. <a id="site-tool-drafts-off"></a>**Turn off,** and before a way back to a release without drafts: first an admin takes the permission for API keys from the group in Open WebUI, which ends its keys at once; an author who is an admin deletes their key. Check it while authors are still named: at the next `try` the author's program says that Open WebUI refused the key, or does not know it, and ends.
+
+   Then remove `SITE_TOOL_AUTHOR_GROUPS` and deploy. In the other order the keys live on with no end and open more than before: their owners' settings, a personal model key among them. `airgap:deploy` without authors names a group's permission that is left. One given to all users it cannot see: Open WebUI has that in memory alone, until its pod is replaced, as this deploy does.
 
 An author has one draft at a time and 30 an hour for each agent pod. The audit has each read under the author's name. A new key, or none, ends the old one at once.
 
