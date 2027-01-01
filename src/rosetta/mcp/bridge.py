@@ -292,9 +292,9 @@ _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _GAP = rf"(?:\s++|{TO_VALUE})"
 _VALUE = rf"(?:{QUOTED}|(?:{JOIN}|[^\s,;])++)"
-_KV_SECRET_RE = re.compile(
-    rf"(?i)\b({VALUE_WORDS})(?:({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})"
-    rf"|({logon_screen.KEY_QUOTE}{_GAP}*[=:]{_GAP}*){logon_screen.NO_LITERAL}{logon_screen.KEYED_VALUE})"
+_KV_SECRET_RE = re.compile(rf"(?i)\b({VALUE_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})")
+_QUOTED_KEY_RE = re.compile(
+    rf"(?i)\b((?:{VALUE_WORDS}){logon_screen.KEY_QUOTE}{_GAP}*[=:]{_GAP}*){logon_screen.NO_LITERAL}{logon_screen.KEYED_VALUE}"
 )
 _SPACE_PASSWORD_RE = re.compile(
     rf"(?i)\b(password|passwd|passphrase)(\s*+{NEXT_WORD}(?!\s*[^\s,;]+,)\s*+|\s++)"
@@ -308,7 +308,7 @@ _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
 # A key up to where its value may start, and the rules that can run on from it over a line end.
 _TO_VALUE = r"(?:[\s=:(+\\-]++|\d{8}(?=\s))*+"
 _KEY_RE = re.compile(rf"(?i)(?:{VALUE_WORDS}|{KEY_WORDS}){_TO_VALUE}")
-_OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES)
+_OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES, _QUOTED_KEY_RE)
 # The cut start of a tail ring, whose keyword may be lost: a line of two words at most, and the lines
 # that a continuation mark or a comma leaves open or that a JCL card continues in column 16, as it
 # does a quoted value.
@@ -1065,7 +1065,8 @@ def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) 
     cleaned = redact_operands(cleaned, leading=leading, cut=cut)
     for rule in (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE):
         cleaned = rule.sub(mask, cleaned)
-    return redact_logons(cleaned, leading=leading, cut=cut)
+    # Last, so that it takes no word away that another rule needs: it can only hide more.
+    return _QUOTED_KEY_RE.sub(mask, redact_logons(cleaned, leading=leading, cut=cut))
 
 
 def frame_untrusted_observation(

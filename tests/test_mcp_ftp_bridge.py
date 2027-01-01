@@ -1364,6 +1364,15 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
         assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
 
 
+@pytest.mark.parametrize("behind", props.OF_OTHER_RULES)
+def test_d6_no_rule_shows_what_another_hides(behind: str) -> None:
+    for key in ('"name": ', '"token": ', "CONNECT TO D 'password' = ", '\\"secret\\": "a", "pw":', '"pass": "x" '):
+        text = key + behind
+        assert "QXJZ" not in bridge.screen_zos_text(text), key
+        stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode()
+        assert not any("QXJZ" in bridge._screen_tail(stream[at:], "latin-1") for at in range(0, len(stream), 3))
+
+
 def _key_rules_alone(text: str) -> str:
     """The rules for a key and its value on their own, written out: what the bridge must hide
     whatever other rules run before or after them."""

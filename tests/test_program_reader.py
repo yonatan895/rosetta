@@ -45,6 +45,7 @@ from rosetta.program_reader.enterprise_cobol.views import HERE, Link
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.statements import SAYS, SIZES, TERM, flow, instructions
 from rosetta.program_reader.text import Text
+from tests import helpers_redaction_props as redaction
 from tests.load_modules import (
     ASKING,
     MAIN,
@@ -630,9 +631,21 @@ def test_a_request_in_another_form_reaches_no_server(asked: dict[str, str]) -> N
 @pytest.mark.parametrize("before", [0, 50, 55, 61])
 def test_a_password_in_a_program_is_not_shown_wherever_a_line_ends(before: int) -> None:
     """A line of data holds 64 bytes, so the value can stand on the line behind its key word."""
-    data = failing_program(QTSTJCL=ebcdic("X" * before + " PASSWORD=ZQ7KEY9,CLASS=A".ljust(110) + '{"password": "one ZQ7KEY9"}'.ljust(64)))
+    data = failing_program(QTSTJCL=ebcdic("X" * before + " PASSWORD=ZQ7KEY9,CLASS=A".ljust(110) + '{"password": "one token ZQ7KEY9"}'.ljust(64)))
     text, _, _ = _call(data, show="part", section="QTSTJCL")
     assert "ZQ7" not in text and "KEY9" not in text and "CLASS=A" in text
+
+
+IN_FRONT = ('"name": ', '"token": ', "'password' = ", '"pass": "x" ')
+# The value of the key holds the word that the rule behind it starts with, or is the option in between.
+LED_ON = ('"secret": "curl" -u BOB:QXJZ1 h', '"pw": "PASSWORD("QXJZ1)', '"pw": "PASSWORD( a" QXJZ1)', 'sshpass "pw": -p QXJZ1')
+
+
+@pytest.mark.parametrize("behind", [*redaction.OF_OTHER_RULES, ""])
+def test_no_rule_for_a_program_shows_what_another_hides(behind: str) -> None:
+    for text in (key + behind for key in IN_FRONT) if behind else LED_ON:
+        data = failing_program(QTSTJCL=ebcdic(text.ljust(64)))
+        assert "QXJZ" not in _call(data, show="part", section="QTSTJCL")[0], text
 
 
 def test_a_program_that_tells_of_its_second_pass_hides_no_word_of_it() -> None:

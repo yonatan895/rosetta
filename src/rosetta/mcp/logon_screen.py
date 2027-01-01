@@ -87,11 +87,9 @@ VALUE_WORDS = (
 )
 # VSAM (IDCAMS) and ACF2 keywords, which only take their value in brackets.
 _OPERAND_WORDS = rf"{PASSWORD_WORDS}|(?:master|control|update|read)pw|pwphrase"
+_STATEMENT_WORDS = r"(?:\.[ \t]{0,40})?logon|[ps]nodeid|user(?:id)?|using|quote|acc(?:oun)?t|curl|ldap\w*|sshpass"
 # Every word that a screening rule starts with, or that stands before the last part of one.
-KEY_WORDS = (
-    rf"{_OPERAND_WORDS}|token|bearer|basic|(?:\.[ \t]{{0,40}})?logon|[ps]nodeid|user(?:id)?|using|quote|"
-    r"acc(?:oun)?t|curl|ldap\w*|sshpass"
-)
+KEY_WORDS = rf"{_OPERAND_WORDS}|token|bearer|basic|{_STATEMENT_WORDS}"
 # The rest of a card after its continuation mark: blanks and a number in columns 73-80.
 CARD_END = r"[ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n"
 MARK = rf"[-+\\]{CARD_END}"
@@ -122,8 +120,7 @@ TOKEN = rf"(?:{JOIN}{_NO_KEY}|[A-Za-z0-9._~+/=-])"
 QUOTED = rf"\"(?:{MARK}|[^\"\n])*+\"?|'(?:{MARK}|[^'\n])*+'?"
 
 # A key between quotes, as JSON, YAML and the texts of programs write it: the quote behind its word, which a string can
-# double or escape; no secret (a truth value, nothing, or an object, whose own keys tell); and the value to its end,
-# which is not the next key.
+# double or escape; no secret (a truth value, nothing, or an object, whose own keys tell); and the value to its end.
 KEY_QUOTE = r"\\{0,3}['\"]{1,2}"
 NO_LITERAL = (
     r"(?!(?:true|false|null|none|~)(?:[ \t]*(?:[,;\n]|[}\])](?!\w))|[ \t]+(?:\#|//))"
@@ -135,7 +132,15 @@ KEYED_VALUE = (
     r"(?:\\\"(?:\\{3}\"|(?!\\\")[^\n])*+(?:\\\")?|\\'(?:\\{3}'|(?!\\')[^\n])*+(?:\\')?"
     r"|\"\"(?=[^\s,;}\])])(?:\"{4}|(?!\"\")[^\n])*+(?:\"\")?"
     rf"|{_TO_ITS_QUOTE}|\[(?:{_TO_ITS_QUOTE}|[^\]\"'{{]){{0,400}}+\]?"
-    rf"|(?!(?:{VALUE_WORDS})(?:{KEY_QUOTE})?\s*[=:])(?:[^\s,;}}\]]|[}}\]](?![\s,;}}\]]))++)"
+    r"|(?:[^\s,;}\]]|[}\]](?![\s,;}\]]))++)"
+)
+
+# For a text whose values are hidden before it is screened: a value with a word that another rule needs, and so is left to
+# the screen. Out of a value that its own quote closes, only a statement or an open sign leads on.
+_RULE_WORD = rf"(?<![A-Z0-9#$@])(?:{KEY_WORDS}|{VALUE_WORDS}|connect)(?![A-Z0-9])"
+LEADS_ON_RE = re.compile(
+    rf"(?is)(?=\\?[\"'\[].*\w\\?[\"'\]]{{1,2}}\Z).*?(?:(?<![A-Z0-9#$@])(?:{_STATEMENT_WORDS}|connect)(?![A-Z0-9])|{_RULE_WORD}\s*[(=:])"
+    rf"|(?!\\?[\"'\[].*\w\\?[\"'\]]{{1,2}}\Z)(?:-[upw]\b|.*?(?:://|{_RULE_WORD}))"
 )
 
 _NETRC_KEYS = frozenset({"login", "password", "account"})

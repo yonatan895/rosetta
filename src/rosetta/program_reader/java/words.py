@@ -44,7 +44,7 @@ def quoted(said: str, secret: frozenset[str]) -> str:
     """A text constant between quotes, without a password that its key word or its use gives away."""
     if said in secret:
         return REDACTED
-    clean = _SECRET.sub(lambda found: found[0][: found.start("key") - found.start()] + REDACTED, said)
+    clean = _SECRET.sub(lambda found: found[0][: found.start(1) - found.start()] + REDACTED, said)
     most = bounds.most(TEXT_MAX)
     more = f"... ({len(said)} characters)" if len(clean) > most else ""
     return f'"{plain(clean[:most])}"{more}'

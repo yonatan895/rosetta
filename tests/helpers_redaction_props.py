@@ -212,10 +212,18 @@ VALUES_OVER_LINES = tuple(tuple(part.replace("~", "[REDACTED]") for part in pair
 ))
 
 
+# What another rule than the one for a key hides, each opened by a word of its own.
+OF_OTHER_RULES = (
+    "Bearer QXJZ1QXJZ2", "Basic QXJZ1QXJZ2", "password QXJZ1", "x.password= QXJZ1", "x.password='a QXJZ1'", "curl -u BOB:QXJZ1 h",
+    "sshpass -p QXJZ1 ssh h", "ldapadd -w QXJZ1 -v", "LOGON BOB/QXJZ1", ".LOGON t/BOB,QXJZ1;", "CONNECT TO D USER B USING QXJZ1",
+    "SNODEID=(BOB,QXJZ1)", "PHRASE('a QXJZ1')", "QUOTE PASS QXJZ1", "https://BOB:a,QXJZ1@h",
+)
+
+
 def rule_order_forms() -> list[str]:
     """Texts where one key stands beside another, so that a rule can take away what a later
     rule finds its secret by. Each secret is one of the words of `SECRET_WORD`."""
-    keys = ("PASSWORD", "pass", "PW", "PHRASE", "TOKEN", "LOGON", "USER", "machine h login a password", "Authorization: Basic")
+    keys = ("PASSWORD", '"token"', "pass", "PW", "PHRASE", "TOKEN", "LOGON", "USER", "machine h login a password", "Authorization: Basic")
     joins = ("=", " = ", ":", " ", "(", " (", "=(", "='", "\n", " -\n")
     ends = ("", "' QXJZB3QXJZ")
     return [
