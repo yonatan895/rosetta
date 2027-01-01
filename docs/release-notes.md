@@ -5151,3 +5151,10 @@ Nothing is removed from the extension surface.
 - Fewer ordinary lines, and more written forms of passwords, are hidden.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-01 What a site's own tools rely on is protected
+
+- Within contract 1 an update takes nothing away from the [tools that a site writes](adr/0036-site-tools.md#versions), and narrows nothing: reads and their fields, kinds of arguments, modules, sizes, the keys of the files, the commands of `site_tools.py`. Things are only added.
+- Something else needs a new number, with one release of notice before it. You do nothing.
+
+Nothing is removed from the extension surface.

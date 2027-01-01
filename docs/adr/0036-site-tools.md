@@ -159,6 +159,14 @@ UNIX files, call maps, GitLab, the manuals and the general Splunk search (2026-1
 A new read of Rosetta is considered for this contract in the same change. Within a number, things are only added. A new number gives one release of notice in `check` and `status`; then the old tools are left out. Tests hold each field on both connections, FTP
 and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 
+`tests/test_site_tool_contract.py` holds the code to what was published of contract 1, and runs whole tools with their cases as they were:
+
+- **Added:** a read, an argument that may be left out, a field that old cases may lack, a word, a code of `why`, a greater size, a command. It needs only the refresh that the test names.
+- **Never within a number,** with or without a release note: anything taken away, renamed or narrowed. That is also a new argument that a read needs, a value that may now be unknown,
+  a smaller size, or another sentence for a read that failed, which cases quote.
+
+**Not built:** the release of notice. It must be built together with the first number 2; until then the test refuses another number.
+
 ## Refused
 
 - **Plugins inside the agent:** one import has its keys and every user's turn.

@@ -402,6 +402,7 @@ broken name only when a patch or a site's setting fails.
 | Tasks and flags | every task of `task --list`, the flags of the `airgap:` scripts, the inputs of the import |
 | `gap/` paths | the table of §3 |
 | Release bundle | the names of the tarball, its members and the fields of its MANIFEST |
+| Tools that a site writes | [contract 1](0036-site-tools.md#versions), with the commands of `site_tools.py` |
 
 - **An item is removed or renamed** only with both a way over and a `- removed` line in the [release
   notes](../release-notes.md). The way over: the old name still works, or it is refused with a fixed message that names
@@ -410,7 +411,8 @@ broken name only when a patch or a site's setting fails.
   reads `` - removed `<category>:<item>`; retired by ADR-NNNN ``. An input that somebody can still supply keeps a fixed
   refusal, and a test names it; the text of a Helm schema alone does not count. A retired task needs nothing more, because calling it fails already.
 - **Enforced** by `scripts/extension_surface.py`, which reads the list from the code, and by a snapshot in the tests. A
-  gap patch that changes the surface changes the snapshot too.
+  gap patch that changes the surface changes the snapshot too. The contract for a site's tools has its own snapshot and
+  enforcer, `tests/test_site_tool_contract.py`: within its number nothing goes, with or without a release note.
 - **Not part of it:** the protected list and the arguments of the CODEOWNERS generator, the inputs of the kit's key, the
   message of `agent_doctor`, and the `Upstream-Release:` trailer.
 

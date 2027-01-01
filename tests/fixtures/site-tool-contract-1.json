@@ -1,0 +1,1264 @@
+{
+ "_about": "Contract 1 of the tools that a site writes, as published. Do not edit by hand. Its rule and the command that refreshes it: tests/test_site_tool_contract.py",
+ "items": [
+  "codec ascii",
+  "codec cp037",
+  "codec cp1026",
+  "codec cp1140",
+  "codec cp1252",
+  "codec cp1255",
+  "codec cp273",
+  "codec cp424",
+  "codec cp500",
+  "codec latin-1",
+  "codec utf-16",
+  "codec utf-8",
+  "command author",
+  "command author --ca-file VALUE",
+  "command author --group VALUE",
+  "command author --help",
+  "command author --socket VALUE",
+  "command author --url VALUE",
+  "command author -h",
+  "command check",
+  "command check --base VALUE",
+  "command check --compare",
+  "command check --help",
+  "command check -h",
+  "command deploy",
+  "command deploy --help",
+  "command deploy --model-id VALUE",
+  "command deploy --none",
+  "command deploy --qualify",
+  "command deploy -h",
+  "command new",
+  "command new --help",
+  "command new --in VALUE",
+  "command new -h",
+  "command status",
+  "command status --help",
+  "command status -h",
+  "command try",
+  "command try --help",
+  "command try --question VALUE",
+  "command try --socket VALUE",
+  "command try -h",
+  "dataset_lines ends a call with: dataset_lines of A was cut before anything of it came",
+  "dataset_lines ends a call with: dataset_lines of A was not read: no read or no time was left, or it is too large",
+  "dataset_lines.last: whole",
+  "dataset_lines.rows.hit: flag",
+  "dataset_lines.rows.number: whole",
+  "dataset_lines.rows.text: text",
+  "dataset_lines.rows: rows",
+  "dataset_lines: empty_is_cut is False",
+  "dataset_lines: never_empty is False",
+  "dataset_lines: never_whole is False",
+  "dataset_list ends a call with: dataset_list of A was cut before anything of it came",
+  "dataset_list ends a call with: dataset_list of A was not read: no read or no time was left, or it is too large",
+  "dataset_list.rows.kind: text",
+  "dataset_list.rows.name: text",
+  "dataset_list.rows.on_disk: flag?",
+  "dataset_list.rows: rows",
+  "dataset_list: empty_is_cut is False",
+  "dataset_list: never_empty is True",
+  "dataset_list: never_whole is False",
+  "dataset_read ends a call with: dataset_read of A was cut before anything of it came",
+  "dataset_read ends a call with: dataset_read of A was not read: no read or no time was left, or it is too large",
+  "dataset_read.lines: texts",
+  "dataset_read: empty_is_cut is False",
+  "dataset_read: never_empty is False",
+  "dataset_read: never_whole is False",
+  "each read has ok",
+  "each read has told",
+  "each read has whole",
+  "each read has why",
+  "file GUIDE.md",
+  "file cases.yaml",
+  "file review.md",
+  "file tool.py",
+  "file tool.yaml",
+  "jes_spool_read ends a call with: jes_spool_read of A was cut before anything of it came",
+  "jes_spool_read ends a call with: jes_spool_read of A was not read: no read or no time was left, or it is too large",
+  "jes_spool_read.gap: whole?",
+  "jes_spool_read.lines: texts",
+  "jes_spool_read: empty_is_cut is False",
+  "jes_spool_read: never_empty is False",
+  "jes_spool_read: never_whole is False",
+  "job_status ends a call with: job_status of A was cut before anything of it came",
+  "job_status ends a call with: job_status of A was not read: no read or no time was left, or it is too large",
+  "job_status.rows.completion: text",
+  "job_status.rows.job_id: text",
+  "job_status.rows.job_name: text",
+  "job_status.rows.status: text",
+  "job_status.rows: rows",
+  "job_status: empty_is_cut is False",
+  "job_status: never_empty is True",
+  "job_status: never_whole is False",
+  "key of a case: arguments",
+  "key of a case: must_hold",
+  "key of a case: must_not_hold",
+  "key of a case: now",
+  "key of a case: question",
+  "key of a case: reads",
+  "key of a case: recorded",
+  "key of a recorded read: arguments",
+  "key of a recorded read: gives",
+  "key of a recorded read: ok",
+  "key of a recorded read: read",
+  "key of a recorded read: told",
+  "key of a recorded read: whole",
+  "key of a recorded read: why",
+  "key of enum: description",
+  "key of enum: kind",
+  "key of enum: values",
+  "key of integer: description",
+  "key of integer: kind",
+  "key of integer: maximum",
+  "key of integer: minimum",
+  "key of tool.yaml: arguments",
+  "key of tool.yaml: contract",
+  "key of tool.yaml: description",
+  "key of tool.yaml: name",
+  "key of tool.yaml: reads",
+  "kind enum",
+  "kind gitlab_path",
+  "kind gitlab_project",
+  "kind identifier",
+  "kind integer",
+  "kind job_id",
+  "kind job_name",
+  "kind mvs_dataset",
+  "kind mvs_member",
+  "kind mvs_name",
+  "kind system",
+  "kind text",
+  "kind uss_path",
+  "list_repository_tree ends a call with: list_repository_tree of a/b a was cut before anything of it came",
+  "list_repository_tree ends a call with: list_repository_tree of a/b a was not read: no read or no time was left, or it is too large",
+  "list_repository_tree.next: whole?",
+  "list_repository_tree.rows.path: text",
+  "list_repository_tree.rows.type can be 'blob'",
+  "list_repository_tree.rows.type can be 'commit'",
+  "list_repository_tree.rows.type can be 'tree'",
+  "list_repository_tree.rows.type: one of some words",
+  "list_repository_tree.rows: rows",
+  "list_repository_tree: empty_is_cut is False",
+  "list_repository_tree: never_empty is True",
+  "list_repository_tree: never_whole is False",
+  "manuals_search ends a call with: manuals_search of ab was cut before anything of it came",
+  "manuals_search ends a call with: manuals_search of ab was not read: no read or no time was left, or it is too large",
+  "manuals_search.rows.document: text",
+  "manuals_search.rows.heading: text",
+  "manuals_search.rows.page: text",
+  "manuals_search.rows.text: text",
+  "manuals_search.rows: rows",
+  "manuals_search: empty_is_cut is False",
+  "manuals_search: never_empty is True",
+  "manuals_search: never_whole is True",
+  "member_list ends a call with: member_list of A was cut before anything of it came",
+  "member_list ends a call with: member_list of A was not read: no read or no time was left, or it is too large",
+  "member_list.rows.changed: text",
+  "member_list.rows.lines: whole?",
+  "member_list.rows.name: text",
+  "member_list.rows: rows",
+  "member_list: empty_is_cut is False",
+  "member_list: never_empty is False",
+  "member_list: never_whole is False",
+  "module base64",
+  "module binascii",
+  "module bisect",
+  "module calendar",
+  "module collections",
+  "module copy",
+  "module csv",
+  "module dataclasses",
+  "module datetime",
+  "module decimal",
+  "module difflib",
+  "module enum",
+  "module fractions",
+  "module functools",
+  "module hashlib",
+  "module heapq",
+  "module io",
+  "module itertools",
+  "module json",
+  "module math",
+  "module operator",
+  "module re",
+  "module statistics",
+  "module string",
+  "module struct",
+  "module textwrap",
+  "module time",
+  "module typing",
+  "module unicodedata",
+  "module zlib",
+  "read dataset_lines",
+  "read dataset_list",
+  "read dataset_read",
+  "read jes_spool_read",
+  "read job_status",
+  "read list_repository_tree",
+  "read manuals_search",
+  "read member_list",
+  "read read_file",
+  "read search_code",
+  "read splunk_explore",
+  "read splunk_search",
+  "read uss_list",
+  "read uss_read",
+  "read zos_program_map",
+  "read_file ends a call with: read_file of a/b a was cut before anything of it came",
+  "read_file ends a call with: read_file of a/b a was not read: no read or no time was left, or it is too large",
+  "read_file.lines: texts",
+  "read_file: empty_is_cut is False",
+  "read_file: never_empty is False",
+  "read_file: never_whole is False",
+  "reads.now",
+  "reads.now of 2026-01-28T09:30:00 is datetime.datetime(2026, 1, 28, 9, 30, tzinfo=datetime.timezone.utc)",
+  "reads.several",
+  "search_code ends a call with: search_code of a/b ab was cut before anything of it came",
+  "search_code ends a call with: search_code of a/b ab was not read: no read or no time was left, or it is too large",
+  "search_code.next: whole?",
+  "search_code.rows.first_line: whole",
+  "search_code.rows.path: text",
+  "search_code.rows.text: text",
+  "search_code.rows: rows",
+  "search_code: empty_is_cut is False",
+  "search_code: never_empty is False",
+  "search_code: never_whole is False",
+  "splunk_explore ends a call with: splunk_explore of rows a a, b found nothing, which proves nothing",
+  "splunk_explore ends a call with: splunk_explore of rows a a, b was not read: no read or no time was left, or it is too large",
+  "splunk_explore.rows: columns of the search",
+  "splunk_explore: empty_is_cut is True",
+  "splunk_explore: never_empty is False",
+  "splunk_explore: never_whole is False",
+  "splunk_search ends a call with: splunk_search of A was cut before anything of it came",
+  "splunk_search ends a call with: splunk_search of A was not read: no read or no time was left, or it is too large",
+  "splunk_search.rows: columns of the search",
+  "splunk_search: empty_is_cut is False",
+  "splunk_search: never_empty is False",
+  "splunk_search: never_whole is False",
+  "uss_list ends a call with: uss_list of /a/b was cut before anything of it came",
+  "uss_list ends a call with: uss_list of /a/b was not read: no read or no time was left, or it is too large",
+  "uss_list.rows.kind can be 'device'",
+  "uss_list.rows.kind can be 'directory'",
+  "uss_list.rows.kind can be 'file'",
+  "uss_list.rows.kind can be 'link'",
+  "uss_list.rows.kind can be 'other'",
+  "uss_list.rows.kind can be 'pipe'",
+  "uss_list.rows.kind can be 'socket'",
+  "uss_list.rows.kind: one of some words",
+  "uss_list.rows.name: text",
+  "uss_list.rows.size: whole?",
+  "uss_list.rows.target: text",
+  "uss_list.rows: rows",
+  "uss_list: empty_is_cut is False",
+  "uss_list: never_empty is False",
+  "uss_list: never_whole is False",
+  "uss_read ends a call with: uss_read of /a/b was cut before anything of it came",
+  "uss_read ends a call with: uss_read of /a/b was not read: no read or no time was left, or it is too large",
+  "uss_read.code_page: text",
+  "uss_read.last: whole",
+  "uss_read.rows.number: whole",
+  "uss_read.rows.text: text",
+  "uss_read.rows: rows",
+  "uss_read: empty_is_cut is False",
+  "uss_read: never_empty is False",
+  "uss_read: never_whole is False",
+  "why limit: no read or no time was left, or it is too large",
+  "why not_one: the name stands for more than one",
+  "why not_online: it is not on disk",
+  "why not_readable: it does not exist, or the user may not read it",
+  "why refused: Rosetta did not send it",
+  "why too_wide: the search would read too many events",
+  "why unavailable: the source gave no answer",
+  "why wrong_kind: it is of another kind, such as a library, a directory or no text",
+  "zos_program_map ends a call with: zos_program_map of A.B A was cut before anything of it came",
+  "zos_program_map ends a call with: zos_program_map of A.B A was not read: no read or no time was left, or it is too large",
+  "zos_program_map.rows.certain: flag",
+  "zos_program_map.rows.how can be 'ATTACH'",
+  "zos_program_map.rows.how can be 'CALL'",
+  "zos_program_map.rows.how can be 'CICS LINK'",
+  "zos_program_map.rows.how can be 'CICS LOAD'",
+  "zos_program_map.rows.how can be 'CICS XCTL'",
+  "zos_program_map.rows.how can be 'EXEC'",
+  "zos_program_map.rows.how can be 'LINK'",
+  "zos_program_map.rows.how can be 'LOAD'",
+  "zos_program_map.rows.how can be 'XCTL'",
+  "zos_program_map.rows.how: one of some words",
+  "zos_program_map.rows.library: text",
+  "zos_program_map.rows.name: text",
+  "zos_program_map.rows.program: text",
+  "zos_program_map.rows.to: text",
+  "zos_program_map.rows.to_library: text",
+  "zos_program_map.rows.why can be ''",
+  "zos_program_map.rows.why can be 'exec'",
+  "zos_program_map.rows.why can be 'limit'",
+  "zos_program_map.rows.why can be 'no_name'",
+  "zos_program_map.rows.why can be 'not_asked'",
+  "zos_program_map.rows.why can be 'not_found'",
+  "zos_program_map.rows.why can be 'not_online'",
+  "zos_program_map.rows.why can be 'not_readable'",
+  "zos_program_map.rows.why can be 'not_searched'",
+  "zos_program_map.rows.why can be 'other_library'",
+  "zos_program_map.rows.why can be 'refused'",
+  "zos_program_map.rows.why can be 'run_time'",
+  "zos_program_map.rows.why can be 'unavailable'",
+  "zos_program_map.rows.why can be 'wrong_kind'",
+  "zos_program_map.rows.why: one of some words",
+  "zos_program_map.rows: rows",
+  "zos_program_map: empty_is_cut is False",
+  "zos_program_map: never_empty is False",
+  "zos_program_map: never_whole is False"
+ ],
+ "at_least": {
+  "tools of a site": 20,
+  "bytes of a live tool": 49152,
+  "bytes of cases.yaml": 1048576,
+  "characters of a tool's text": 20000,
+  "characters of a read's answer": 524288,
+  "characters of told": 2000,
+  "seconds of the processor of a run": 5,
+  "seconds of a run": 10.0,
+  "MB of a run": 192,
+  "seconds of all cases": 120.0,
+  "reads of one call": 12,
+  "reads of one call by dataset_read": 12,
+  "reads of one call by dataset_lines": 12,
+  "reads of one call by dataset_list": 12,
+  "reads of one call by member_list": 12,
+  "reads of one call by job_status": 12,
+  "reads of one call by jes_spool_read": 12,
+  "reads of one call by splunk_search": 12,
+  "reads of one call by splunk_explore": 12,
+  "reads of one call by uss_read": 12,
+  "reads of one call by uss_list": 12,
+  "reads of one call by zos_program_map": 2,
+  "reads of one call by read_file": 12,
+  "reads of one call by list_repository_tree": 12,
+  "reads of one call by search_code": 12,
+  "reads of one call by manuals_search": 12,
+  "characters of name": 27,
+  "characters of description": 300,
+  "arguments": 6,
+  "characters of an argument's name": 31,
+  "characters of an argument's description": 120,
+  "values of an enum": 20,
+  "digits of minimum and maximum": 9,
+  "cases": 20,
+  "characters of question": 300,
+  "entries of must_hold": 20,
+  "characters of an entry of must_hold": 1000,
+  "entries of must_not_hold": 20,
+  "characters of an entry of must_not_hold": 1000,
+  "texts of find": 3,
+  "libraries of a map": 8,
+  "parameters of splunk_search": 20,
+  "entries of a list of splunk_explore": 16,
+  "texts of 64 characters of splunk_explore": 58
+ },
+ "values": {
+  "identifier": [
+   "A",
+   "aZ09_.:-",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "mvs_name": [
+   "A",
+   "#$@AZ019"
+  ],
+  "mvs_dataset": [
+   "A.B",
+   "#$@A1-.B",
+   "ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH"
+  ],
+  "mvs_member": [
+   "A.B(C)",
+   "ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH(#$@AZ019)"
+  ],
+  "job_name": [
+   "A",
+   "#$@AZ019"
+  ],
+  "job_id": [
+   "JOB01234",
+   "STC01234",
+   "TSU0123456",
+   "J0123456",
+   "S0123456",
+   "T0123456"
+  ],
+  "system": [
+   "A",
+   "aZ09#$@_-",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "uss_path": [
+   "/a/b",
+   "/",
+   "/!#$%()+,-.09=@AZ^_az{}",
+   "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "gitlab_project": [
+   "a/b",
+   "aZ09_.-/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t"
+  ],
+  "gitlab_path": [
+   "a",
+   "א/aZ09_.+@#$%=,~-",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "text": [
+   "A",
+   "a b|\"'\\א%*",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ]
+ },
+ "calls": {
+  "dataset_read": [
+   {
+    "dataset": "A"
+   },
+   {
+    "dataset": "A",
+    "system": "A"
+   },
+   {
+    "dataset": "a b|\"'\\א%*"
+   },
+   {
+    "dataset": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "dataset": "A",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "dataset": "A",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "dataset_lines": [
+   {
+    "dataset": "A",
+    "find": [
+     "ab"
+    ]
+   },
+   {
+    "dataset": "A",
+    "find": [
+     "ab"
+    ],
+    "from_line": 1,
+    "system": "A"
+   },
+   {
+    "dataset": "A",
+    "from_line": 1
+   },
+   {
+    "dataset": "a b|\"'\\א%*",
+    "find": [
+     "ab"
+    ]
+   },
+   {
+    "dataset": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "find": [
+     "ab"
+    ]
+   },
+   {
+    "dataset": "A",
+    "find": [
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "a b",
+     "cd"
+    ]
+   },
+   {
+    "dataset": "A",
+    "find": [
+     "ab"
+    ],
+    "from_line": 999999999
+   },
+   {
+    "dataset": "A",
+    "find": [
+     "ab"
+    ],
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "dataset": "A",
+    "find": [
+     "ab"
+    ],
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "dataset_list": [
+   {
+    "pattern": "A"
+   },
+   {
+    "pattern": "A",
+    "system": "A"
+   },
+   {
+    "pattern": "a b|\"'\\א%*"
+   },
+   {
+    "pattern": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "pattern": "A",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "pattern": "A",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "member_list": [
+   {
+    "library": "A"
+   },
+   {
+    "library": "A",
+    "prefix": "A",
+    "system": "A"
+   },
+   {
+    "library": "a b|\"'\\א%*"
+   },
+   {
+    "library": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "library": "A",
+    "prefix": "a b|\"'\\א%*"
+   },
+   {
+    "library": "A",
+    "prefix": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "library": "A",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "library": "A",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "job_status": [
+   {
+    "job_id": "A"
+   },
+   {
+    "job_id": "A",
+    "system": "A"
+   },
+   {
+    "job_name": "A"
+   },
+   {
+    "job_name": "A",
+    "owner": "A",
+    "system": "A"
+   },
+   {
+    "job_id": "a b|\"'\\א%*"
+   },
+   {
+    "job_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "job_name": "a b|\"'\\א%*"
+   },
+   {
+    "job_name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "job_name": "A",
+    "owner": "a b|\"'\\א%*"
+   },
+   {
+    "job_name": "A",
+    "owner": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "job_id": "A",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "job_id": "A",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "jes_spool_read": [
+   {
+    "job_id": "A",
+    "ddname": "JESMSGLG"
+   },
+   {
+    "job_id": "A",
+    "ddname": "JESMSGLG",
+    "system": "A"
+   },
+   {
+    "job_id": "a b|\"'\\א%*",
+    "ddname": "JESMSGLG"
+   },
+   {
+    "job_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "ddname": "JESMSGLG"
+   },
+   {
+    "job_id": "A",
+    "ddname": "JESYSMSG"
+   },
+   {
+    "job_id": "A",
+    "ddname": "JESMSGLG",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "job_id": "A",
+    "ddname": "JESMSGLG",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "splunk_search": [
+   {
+    "template": "A",
+    "parameters": {}
+   },
+   {
+    "template": "a b|\"'\\א%*",
+    "parameters": {}
+   },
+   {
+    "template": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "parameters": {}
+   },
+   {
+    "template": "A",
+    "parameters": {
+     "days": 1,
+     "earliest": "-4h",
+     "a b": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   }
+  ],
+  "splunk_explore": [
+   {
+    "form": "rows",
+    "source": "a"
+   },
+   {
+    "form": "rows",
+    "source": "a",
+    "sources": [
+     "a",
+     "b"
+    ],
+    "filters": [
+     {
+      "field": "a",
+      "op": "b",
+      "values": [
+       "aZ09_.:#$@/=+- b",
+       1,
+       -1
+      ]
+     }
+    ],
+    "earliest": "-4h",
+    "latest": "now",
+    "rows": 1,
+    "show": [
+     "a",
+     "b"
+    ],
+    "order": "a",
+    "by": "a",
+    "measure": {
+     "field": "a",
+     "what": "b"
+    },
+    "min_count": 1,
+    "every_minutes": 1,
+    "before": {
+     "earliest": "-4h",
+     "latest": "now"
+    },
+    "after": {
+     "earliest": "-4h",
+     "latest": "now"
+    },
+    "only": "a",
+    "at": "a",
+    "minutes": 1
+   },
+   {
+    "form": "rows",
+    "sources": [
+     "a",
+     "b"
+    ]
+   },
+   {
+    "form": "top",
+    "source": "a"
+   },
+   {
+    "form": "over_time",
+    "source": "a"
+   },
+   {
+    "form": "seen",
+    "source": "a"
+   },
+   {
+    "form": "compare",
+    "source": "a"
+   },
+   {
+    "form": "around",
+    "source": "a"
+   },
+   {
+    "form": "rows",
+    "source": "aZ09_.:#$@/=+- b"
+   },
+   {
+    "form": "rows",
+    "source": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "uss_read": [
+   {
+    "path": "/a/b"
+   },
+   {
+    "path": "/a/b",
+    "from_line": 1,
+    "system": "A"
+   },
+   {
+    "path": "/"
+   },
+   {
+    "path": "/!#$%()+,-.09=@AZ^_az{}"
+   },
+   {
+    "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "path": "/a/b",
+    "from_line": 999999999
+   },
+   {
+    "path": "/a/b",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "path": "/a/b",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "uss_list": [
+   {
+    "path": "/a/b"
+   },
+   {
+    "path": "/a/b",
+    "system": "A"
+   },
+   {
+    "path": "/"
+   },
+   {
+    "path": "/!#$%()+,-.09=@AZ^_az{}"
+   },
+   {
+    "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "path": "/a/b",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "path": "/a/b",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "zos_program_map": [
+   {
+    "job": "A.B(C)",
+    "step": "A"
+   },
+   {
+    "job": "A.B(C)",
+    "step": "A",
+    "system": "A"
+   },
+   {
+    "library": "A.B",
+    "member": "A"
+   },
+   {
+    "library": "A.B",
+    "member": "A",
+    "libraries": [
+     "A.B"
+    ],
+    "system": "A"
+   },
+   {
+    "job": "ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH(#$@AZ019)",
+    "step": "A"
+   },
+   {
+    "library": "#$@A1-.B",
+    "member": "A"
+   },
+   {
+    "library": "ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH.ABCDEFGH",
+    "member": "A"
+   },
+   {
+    "job": "A.B(C)",
+    "step": "#$@AZ019.ABCDEFGH"
+   },
+   {
+    "library": "A.B",
+    "member": "#$@AZ019"
+   },
+   {
+    "library": "A.B",
+    "member": "A",
+    "libraries": [
+     "A.B0",
+     "A.B1",
+     "A.B2",
+     "A.B3",
+     "A.B4",
+     "A.B5",
+     "A.B6",
+     "A.B7"
+    ]
+   },
+   {
+    "job": "A.B(C)",
+    "step": "A",
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "job": "A.B(C)",
+    "step": "A",
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ],
+  "read_file": [
+   {
+    "project": "a/b",
+    "file_path": "a"
+   },
+   {
+    "project": "a/b",
+    "file_path": "a",
+    "ref": "a"
+   },
+   {
+    "project": "aZ09_.-/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "file_path": "a"
+   },
+   {
+    "project": "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t",
+    "file_path": "a"
+   },
+   {
+    "project": "a/b",
+    "file_path": "א/aZ09_.+@#$%=,~-"
+   },
+   {
+    "project": "a/b",
+    "file_path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "project": "a/b",
+    "file_path": "a",
+    "ref": "aZ09_./+-"
+   },
+   {
+    "project": "a/b",
+    "file_path": "a",
+    "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  ],
+  "list_repository_tree": [
+   {
+    "project": "a/b"
+   },
+   {
+    "project": "a/b",
+    "path": "a",
+    "ref": "a",
+    "start": 0
+   },
+   {
+    "project": "aZ09_.-/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   },
+   {
+    "project": "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t"
+   },
+   {
+    "project": "a/b",
+    "path": "א/aZ09_.+@#$%=,~-"
+   },
+   {
+    "project": "a/b",
+    "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "project": "a/b",
+    "ref": "aZ09_./+-"
+   },
+   {
+    "project": "a/b",
+    "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "project": "a/b",
+    "start": 999999999
+   }
+  ],
+  "search_code": [
+   {
+    "project": "a/b",
+    "query": "ab"
+   },
+   {
+    "project": "a/b",
+    "query": "ab",
+    "ref": "a",
+    "start": 0
+   },
+   {
+    "project": "aZ09_.-/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "query": "ab"
+   },
+   {
+    "project": "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t",
+    "query": "ab"
+   },
+   {
+    "project": "a/b",
+    "query": "a .\"*"
+   },
+   {
+    "project": "a/b",
+    "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "project": "a/b",
+    "query": "ab",
+    "ref": "aZ09_./+-"
+   },
+   {
+    "project": "a/b",
+    "query": "ab",
+    "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "project": "a/b",
+    "query": "ab",
+    "start": 999999999
+   }
+  ],
+  "manuals_search": [
+   {
+    "query": "ab"
+   },
+   {
+    "query": "a .\"*"
+   },
+   {
+    "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ]
+ },
+ "recorded": {
+  "dataset_read": [
+   {
+    "lines": [
+     "a"
+    ]
+   }
+  ],
+  "dataset_lines": [
+   {
+    "rows": [
+     {
+      "number": 1,
+      "text": "a",
+      "hit": true
+     },
+     {
+      "number": 1,
+      "text": "a",
+      "hit": true
+     }
+    ],
+    "last": 1
+   }
+  ],
+  "dataset_list": [
+   {
+    "rows": [
+     {
+      "name": "a",
+      "kind": "a",
+      "on_disk": true
+     },
+     {
+      "name": "a",
+      "kind": "a",
+      "on_disk": null
+     }
+    ]
+   }
+  ],
+  "member_list": [
+   {
+    "rows": [
+     {
+      "name": "a",
+      "changed": "a",
+      "lines": 1
+     },
+     {
+      "name": "a",
+      "changed": "a",
+      "lines": null
+     }
+    ]
+   }
+  ],
+  "job_status": [
+   {
+    "rows": [
+     {
+      "job_name": "a",
+      "job_id": "a",
+      "status": "a",
+      "completion": "a"
+     },
+     {
+      "job_name": "a",
+      "job_id": "a",
+      "status": "a",
+      "completion": "a"
+     }
+    ]
+   }
+  ],
+  "jes_spool_read": [
+   {
+    "lines": [
+     "a"
+    ],
+    "gap": null
+   }
+  ],
+  "splunk_search": [
+   {
+    "rows": [
+     {
+      "ANY": "a"
+     }
+    ]
+   }
+  ],
+  "splunk_explore": [
+   {
+    "rows": [
+     {
+      "ANY": "a"
+     }
+    ]
+   }
+  ],
+  "uss_read": [
+   {
+    "rows": [
+     {
+      "number": 1,
+      "text": "a"
+     },
+     {
+      "number": 1,
+      "text": "a"
+     }
+    ],
+    "last": 1,
+    "code_page": "a"
+   }
+  ],
+  "uss_list": [
+   {
+    "rows": [
+     {
+      "name": "a",
+      "kind": "file",
+      "size": 1,
+      "target": "a"
+     },
+     {
+      "name": "a",
+      "kind": "other",
+      "size": null,
+      "target": "a"
+     }
+    ]
+   }
+  ],
+  "zos_program_map": [
+   {
+    "rows": [
+     {
+      "program": "a",
+      "library": "a",
+      "how": "EXEC",
+      "name": "a",
+      "to": "a",
+      "to_library": "a",
+      "certain": true,
+      "why": ""
+     },
+     {
+      "program": "a",
+      "library": "a",
+      "how": "CICS LOAD",
+      "name": "a",
+      "to": "a",
+      "to_library": "a",
+      "certain": true,
+      "why": "unavailable"
+     }
+    ]
+   }
+  ],
+  "read_file": [
+   {
+    "lines": [
+     "a"
+    ]
+   }
+  ],
+  "list_repository_tree": [
+   {
+    "rows": [
+     {
+      "path": "a",
+      "type": "blob"
+     },
+     {
+      "path": "a",
+      "type": "commit"
+     }
+    ],
+    "next": null
+   }
+  ],
+  "search_code": [
+   {
+    "rows": [
+     {
+      "path": "a",
+      "first_line": 1,
+      "text": "a"
+     },
+     {
+      "path": "a",
+      "first_line": 1,
+      "text": "a"
+     }
+    ],
+    "next": null
+   }
+  ],
+  "manuals_search": [
+   {
+    "rows": [
+     {
+      "document": "a",
+      "page": "a",
+      "heading": "a",
+      "text": "a"
+     },
+     {
+      "document": "a",
+      "page": "a",
+      "heading": "a",
+      "text": "a"
+     }
+    ]
+   }
+  ]
+ },
+ "commands": [
+  "new site_a",
+  "new site_a --in D",
+  "check",
+  "check D",
+  "check D --base main",
+  "check D --compare",
+  "deploy C",
+  "deploy C D",
+  "deploy C D --qualify",
+  "deploy C D --qualify --model-id m",
+  "deploy --none",
+  "status",
+  "author --url U --group G",
+  "author --url U --group G --ca-file F --socket S",
+  "try F",
+  "try F A=B C=D",
+  "try F A=B --question Q --socket S"
+ ],
+ "tools": {
+  "site_report_total": {
+   "tool.yaml": "contract: 1\nname: site_report_total\ndescription: \"Total and number of the amounts in one report of the payment run. For how much or how many over a whole report; not to show its lines\"\nreads: [dataset_lines]\narguments:\n  report: {kind: mvs_dataset, description: \"The report, such as PAY.REPORT.DAILY\"}\n",
+   "tool.py": "import decimal\nimport re\nROW = re.compile(r\"\\d{7} +([\\d,]+\\.\\d\\d)(-?)\\s*$\")\n\ndef run(reads, report):\n    total, count, strange, at = decimal.Decimal(0), 0, 0, 1\n    for _ in range(12):\n        part = reads.dataset_lines(dataset=report, from_line=at)\n        for row in part.rows:\n            found = ROW.match(row[\"text\"])\n            if found:\n                amount = decimal.Decimal(found[1].replace(\",\", \"\"))\n                total += -amount if found[2] else amount\n                count += 1\n            elif re.match(r\"\\d{7} \", row[\"text\"]):\n                strange += 1\n        if part.whole:\n            break\n        at = part.last + 1\n    text = f\"{count} amounts, total {total:,} in {report}.\"\n    if not part.whole:\n        text = f\"At least {count} amounts, total {total:,}, in lines 1 to {part.last} of {report}. The rest was not read.\"\n    if strange:\n        text += f\" {strange} rows have no amount that can be read and are not in the total.\"\n    return text\n",
+   "cases.yaml": "- question: What is the total of PAY.REPORT.DAILY?\n  arguments: {report: PAY.REPORT.DAILY}\n  reads:\n    - read: dataset_lines\n      arguments: {dataset: PAY.REPORT.DAILY, from_line: 1}\n      gives:\n        rows:\n          - {number: 1, text: \"ACCOUNT      AMOUNT\", hit: false}\n          - {number: 2, text: \"0000001    1,000.50\", hit: false}\n          - {number: 3, text: \"0000002       10.25-\", hit: false}\n        last: 3\n  must_hold: [\"2 amounts\", \"total 990.25\"]\n- arguments: {report: PAY.REPORT.DAILY}   # in two parts\n  reads:\n    - {read: dataset_lines, arguments: {dataset: PAY.REPORT.DAILY, from_line: 1}, whole: false, gives: {rows: [{number: 1, text: \"0000001    1.50\", hit: false}], last: 1}}\n    - {read: dataset_lines, arguments: {dataset: PAY.REPORT.DAILY, from_line: 2}, gives: {rows: [{number: 2, text: \"0000002    2.00\", hit: false}], last: 2}}\n  must_hold: [\"2 amounts\", \"total 3.50\"]\n- arguments: {report: PAY.REPORT.DAILY}\n  reads:\n    - {read: dataset_lines, arguments: {dataset: PAY.REPORT.DAILY, from_line: 1}, ok: false, why: not_readable}\n  must_hold: [\"was not read\"]\n"
+  },
+  "site_last_found": {
+   "tool.yaml": "contract: 1\nname: site_last_found\ndescription: Last line that holds a text, in each of the newest generations\nreads: [dataset_list, dataset_lines]\narguments:\n  base: {kind: mvs_dataset, description: Generation group}\n  find: {kind: text, description: Text to look for}\n  last: {kind: integer, minimum: 1, maximum: 10, description: How many generations}\n",
+   "tool.py": "def run(reads, base, find, last):\n    take = reads.dataset_list(pattern=base + \".G%%%%V%%\").rows[-last:]\n    out = []\n    for row, read in zip(take, reads.several([(\"dataset_lines\", {\"dataset\": row[\"name\"], \"find\": [find]}) for row in take])):\n        if not read.ok:\n            out.append(row[\"name\"] + \": not read, \" + read.why)\n            continue\n        part = \"\" if read.whole else \" (in the part looked at)\"\n        hits = [line[\"text\"].strip() for line in read.rows if line[\"hit\"]]\n        out.append(row[\"name\"] + \": \" + (hits[-1] if hits else \"not found\") + part)\n    return \"\\n\".join(out)\n",
+   "cases.yaml": "- arguments: {base: PAY.LOG, find: RECORDS READ, last: 1}\n  reads:\n    - read: dataset_list\n      arguments: {pattern: PAY.LOG.G%%%%V%%}\n      gives: {rows: [{name: PAY.LOG.G0007V00, kind: sequential, on_disk: true}]}\n    - read: dataset_lines\n      arguments: {dataset: PAY.LOG.G0007V00, find: [RECORDS READ]}\n      gives: {rows: [{number: 9, text: RECORDS READ 120, hit: true}], last: 9}\n  must_hold: [\"G0007V00: RECORDS READ 120\"]\n"
+  },
+  "site_failed_steps": {
+   "tool.yaml": "{\"contract\": 1, \"name\": \"site_failed_steps\", \"description\": \"A tool of the tests\", \"reads\": [\"jes_spool_read\", \"splunk_search\"], \"arguments\": {\"job_id\": {\"description\": \"For the tests\", \"kind\": \"job_id\"}}}",
+   "tool.py": "\nimport re\n\ndef run(reads, job_id):\n    log, smf = reads.several([(\"jes_spool_read\", {\"job_id\": job_id, \"ddname\": \"JESYSMSG\"}),\n                              (\"splunk_search\", {\"template\": \"smf30_steps\", \"parameters\": {\"job_id\": job_id, \"days\": 1}})])\n    ends = {}\n    for line in log.lines:\n        m = re.search(r\"IEF142I \\S+ (\\S+) - STEP WAS EXECUTED - COND CODE (\\d+)|IEF450I \\S+ (\\S+) - ABEND=(\\S+)\", line)\n        if m:\n            ends[m[1] or m[3]] = \"CC \" + m[2] if m[2] else \"abend \" + m[4]\n    return \"\\n\".join(f\"{r['step']} {ends.get(r['step'], 'not in the log')} {r['cpu_s']}\" for r in smf.rows)\n",
+   "cases.yaml": "[{\"arguments\": {\"job_id\": \"JOB01234\"}, \"reads\": [{\"read\": \"jes_spool_read\", \"arguments\": {\"job_id\": \"JOB01234\", \"ddname\": \"JESYSMSG\"}, \"gives\": {\"gap\": null, \"lines\": [\"IEF142I PAY S1 - STEP WAS EXECUTED - COND CODE 0004\", \"IEF450I PAY S2 - ABEND=S0C7 U0000 REASON=00000000\"]}}, {\"read\": \"splunk_search\", \"arguments\": {\"template\": \"smf30_steps\", \"parameters\": {\"job_id\": \"JOB01234\", \"days\": 1}}, \"gives\": {\"rows\": [{\"step\": \"S1\", \"cpu_s\": \"1.5\"}, {\"step\": \"S2\", \"cpu_s\": \"1.5\"}, {\"step\": \"S3\", \"cpu_s\": \"1.5\"}]}}], \"must_hold\": [\"S1 CC 0004 1.5\", \"S2 abend S0C7\", \"S3 not in the log\"]}]"
+  },
+  "site_step_sources": {
+   "tool.yaml": "{\"contract\": 1, \"name\": \"site_step_sources\", \"description\": \"A tool of the tests\", \"reads\": [\"zos_program_map\", \"search_code\"], \"arguments\": {\"job\": {\"description\": \"For the tests\", \"kind\": \"mvs_member\"}, \"step\": {\"description\": \"For the tests\", \"kind\": \"mvs_name\"}, \"project\": {\"description\": \"For the tests\", \"kind\": \"gitlab_project\"}}}",
+   "tool.py": "\ndef run(reads, job, step, project):\n    found = reads.zos_program_map(job=job, step=step)\n    names = list(dict.fromkeys(row[\"to\"] for row in found.rows if not row[\"why\"]))\n    places = reads.several([(\"search_code\", {\"project\": project, \"query\": \"PROGRAM-ID. \" + name}) for name in names[:11]])\n    out = []\n    for name, place in zip(names, places):\n        at = [f\"{row['path']} line {n}\" for row in place.rows for n, line in enumerate(row[\"text\"].split(\"\\n\"), row[\"first_line\"]) if name in line]\n        out.append(f\"{name}: {at[0] if at else 'no source found'}\")\n    out += [f\"{name}: not looked for\" for name in names[11:]]\n    out += [f\"{row['name'] or 'a name in a field'}, called by {row['program']}: {row['why']}\" for row in found.rows if row[\"why\"]]\n    return \"\\n\".join(out + ([] if found.whole else [\"Calls can be missing: the map is not whole.\"]))\n",
+   "cases.yaml": "[{\"arguments\": {\"job\": \"A.B.JCL(PAY)\", \"step\": \"S1\", \"project\": \"pay/batch\"}, \"reads\": [{\"read\": \"zos_program_map\", \"arguments\": {\"job\": \"A.B.JCL(PAY)\", \"step\": \"S1\"}, \"gives\": {\"rows\": [{\"program\": \"\", \"library\": \"\", \"how\": \"EXEC\", \"name\": \"PAYRUN\", \"to\": \"PAYMAIN\", \"to_library\": \"A.B.LOAD\", \"certain\": true, \"why\": \"\"}, {\"program\": \"PAYMAIN\", \"library\": \"A.B.LOAD\", \"how\": \"CALL\", \"name\": \"PAYCALC\", \"to\": \"PAYCALC\", \"to_library\": \"A.B.LOAD\", \"certain\": true, \"why\": \"\"}, {\"program\": \"PAYCALC\", \"library\": \"A.B.LOAD\", \"how\": \"LINK\", \"name\": \"\", \"to\": \"\", \"to_library\": \"\", \"certain\": false, \"why\": \"no_name\"}]}, \"whole\": false}, {\"read\": \"search_code\", \"arguments\": {\"project\": \"pay/batch\", \"query\": \"PROGRAM-ID. PAYMAIN\"}, \"gives\": {\"next\": null, \"rows\": [{\"path\": \"cobol/PAYMAIN.cbl\", \"first_line\": 41, \"text\": \"      *\\n       IDENTIFICATION DIVISION.\\n       PROGRAM-ID. PAYMAIN.\\n\"}]}}, {\"read\": \"search_code\", \"arguments\": {\"project\": \"pay/batch\", \"query\": \"PROGRAM-ID. PAYCALC\"}, \"gives\": {\"next\": null, \"rows\": []}}], \"must_hold\": [\"PAYMAIN: cobol/PAYMAIN.cbl line 43\", \"PAYCALC: no source found\", \"a name in a field, called by PAYCALC: no_name\", \"Calls can be missing\"]}]"
+  },
+  "site_every_field_09": {
+   "tool.yaml": "contract: 1\nname: site_every_field_09\ndescription: \"AZ az 09 . , ; : ( ) / ' % + = # $ @ -\"\nreads: [dataset_lines, dataset_read, jes_spool_read, splunk_search]\narguments:\n  report: {kind: mvs_dataset, description: \"The report, such as PAY.REPORT\"}\n  text_to_find_0: {kind: text, description: \"A text\"}\n  which: {kind: enum, description: \"One of a list\", values: [DAILY, \"aZ09_.:-\"]}\n  days: {kind: integer, description: \"Days back\", minimum: -1, maximum: 400}\n",
+   "tool.py": "\"\"\"Uses each thing that the contract offers beside the reads' own fields.\"\"\"\nimport collections\nimport dataclasses\nimport datetime\nfrom decimal import Decimal\n\nUSES = (abs, all, any, bin, bool, bytearray, bytes, callable, chr, classmethod, complex, delattr, dict, dir, divmod, enumerate, filter, float, format,\n        frozenset, getattr, globals, hasattr, hash, hex, id, int, isinstance, issubclass, iter, len, list, locals, map, max, memoryview, min, next, object,\n        oct, ord, pow, property, range, repr, reversed, round, set, setattr, slice, sorted, staticmethod, str, sum, super, tuple, type, vars, zip)\n\n\n@dataclasses.dataclass\nclass Part:\n    name: str\n    said: str = \"\"\n\n\ndef run(reads, *, report, days, which, text_to_find_0):\n    print(\"goes nowhere\")\n    since = reads.now - datetime.timedelta(days=days)\n    log = reads.jes_spool_read(job_id=\"JOB01234\", ddname=\"JESMSGLG\", system=None)\n    lines = log.lines\n    found, member, search = reads.several([\n        (\"dataset_lines\", {\"dataset\": report, \"find\": (text_to_find_0, \"b\"), \"from_line\": None}),\n        [\"dataset_read\", {\"dataset\": report + \"(A)\"}],\n        (\"splunk_search\", {\"template\": \"steps\", \"parameters\": {\"days\": days}}),\n    ])\n    again = reads.dataset_lines(dataset=report, find=[text_to_find_0, \"b\"])\n    out = [Part(\"since\", f\"{since:%Y-%m-%d %H:%M} {since.tzinfo}\"), Part(\"which\", which), Part(\"log\", f\"{lines} {log.gap}\")]\n    if not member.ok:\n        out.append(Part(\"member\", f\"{member.why}, {member.told or 'nothing told'}, {member.lines}, {member.whole}\"))\n    if not search.whole:\n        out.append(Part(\"search\", f\"{search.ok} {search.why!r} {search.told!r} {search.rows}\"))\n    out.append(Part(\"found\", f\"{found.last} {again.rows == found.rows} {Decimal(found.rows[0]['text'])}\"))\n    try:\n        {}[\"none\"]\n    except KeyError as error:\n        out.append(Part(\"caught\", str(error)))\n    counted = collections.Counter(type(one).__name__ for one in USES)\n    return \"\\n\".join(f\"{one.name}: {one.said}\" for one in out) + f\"\\n{sum(counted.values())} names\"\n",
+   "cases.yaml": "- question: \"What does the report hold?\"\n  now: \"2026-01-28T09:30:00\"\n  recorded: \"2026-01-28\"\n  arguments: {report: PAY.REPORT, text_to_find_0: \"0012\", which: \"aZ09_.:-\", days: 2}\n  reads:\n    - read: jes_spool_read\n      arguments: {job_id: JOB01234, ddname: JESMSGLG}\n      gives: {lines: [a, 0012], gap: null}\n    - read: dataset_lines\n      arguments: {dataset: PAY.REPORT, find: [\"0012\", b]}\n      ok: true\n      whole: true\n      gives: {last: 7, rows: [{number: 7, text: 0012, hit: true}]}\n    - read: dataset_read\n      arguments: {dataset: PAY.REPORT(A)}\n      ok: false\n      why: not_online\n      told: \"It is on a tape.\"\n    - read: splunk_search\n      arguments: {template: steps, parameters: {days: 2}}\n      whole: false\n      gives: {rows: []}\n  must_hold: [\"since: 2026-01-26 09:30 UTC\", \"which: aZ09_.:-\", \"log: ['a', '0012'] None\", \"member: not_online, It is on a tape., [], False\", \"search: True '' '' []\", \"found: 7 True 12\", \"caught: 'none'\", \"59 names\"]\n  must_not_hold: [\"goes nowhere\"]\n- arguments: {report: PAY.REPORT, text_to_find_0: a, which: DAILY, days: -1}\n  reads:\n    - read: jes_spool_read\n      arguments: {job_id: JOB01234, ddname: JESMSGLG}\n      ok: false\n      why: not_readable\n  must_hold: [\"was not read: it does not exist, or the user may not read it\"]\n"
+  }
+ }
+}
