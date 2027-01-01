@@ -33,7 +33,8 @@ MEMORY_MB: Final = 192  # of such a process: four at one time, and the runner be
 PROBLEMS_MAX: Final = 20
 NOW: Final = "%Y-%m-%dT%H:%M:%S"  # reads.now as it is passed on, in UTC
 # How the comparison with the site's tools ends (eval/site_tool_qualification.py), by its exit: deploy --qualify takes no other last line for a result.
-COMPARED: Final[Mapping[int, str]] = {0: "Result: no row is lost", 1: "Result: a row is lost"}
+COMPARED: Final[Mapping[int, tuple[str, ...]]] = {
+    0: ("Result: no row is lost",), 1: ("Result: a row is lost", "Result: a row is lost, and then the model gave no more answers")}
 
 NAME: Final = re.compile(r"site_[a-z0-9_]{1,27}")
 _ARGUMENT: Final = re.compile(r"[a-z][a-z0-9_]{0,30}")

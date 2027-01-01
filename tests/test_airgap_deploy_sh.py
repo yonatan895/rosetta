@@ -5028,6 +5028,12 @@ def test_the_sites_tools_need_room_in_the_quota_beside_a_rollout_of_the_agent(tr
         if stops:
             assert _helm_log(tree).split("\n").count("upgrade") == changed and " apply " not in _helm_log(tree)
             assert "E_QUOTA_SHORT: the namespace's quota does not hold this release together with the pod of the site's tools. Nothing was changed.\n" + figures in r.stderr
+    # Nor is it known where the cluster does not say whether it has quotas over several namespaces.
+    (root / "no-pods").unlink()
+    (root / "quota.json").write_text(json.dumps({"items": [enough, *before]}))
+    for failing, notices in (("", 0), ("1", 1)):
+        r = _part(tree, "KC=kubectl\ncheck_quota_for_site_tools dist", ("SITE_TOOLS_ENABLED", "true"), ("DISCOVERY_FAIL", failing))
+        assert (r.returncode, r.stdout.count(not_known)) == (0, notices), r.stderr
     capsys.readouterr()
 
     def told(*quotas, pods=before) -> str:

@@ -58,6 +58,7 @@ A tool of over 1 s a run has its share of the slow place. A call that waits 12 s
 - `text` and `error` are a tool's own words, and the names of arguments and values of an `enum` too: they may hold `_`, so they can spell a name of ours. They stand in a frame, in no sentence of ours, and name nothing.
 - A name that its code put together stands in no sentence or record of ours: such a read is told by tool and number ("10 of uss_read (not read: …)"). The audit names it once z/OS gave something under it; else its line has `"unnamed": true`. Of a Splunk search we name the template, or the form, sources and fields. A target takes at most 120 characters there, all reads of a call 1,200.
 - A read names for our own tools only what stands in its data, `rows` and `lines`. Its text for the model also repeats the request, for example the libraries of a map that were not searched.
+  Of a directory that z/OS listed, each entry may be read by its whole path, by the planner alone: nothing beside it or below it.
 - Rows, `last`, `code_page` and a `why` for each code of a source come from our tools as data, the same over FTP and z/OSMF; `told` from fixed sentences of ours only. `told` in a file of cases is its author's: the page shows it as a text of the tool, and no sentence of ours repeats it.
 - Recorded cases may lack a column that a read got later.
 - `now` is as in `2026-01-28T09:30:00`; `outside` means call once more; a run names the version.
