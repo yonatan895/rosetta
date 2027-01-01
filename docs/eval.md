@@ -782,7 +782,7 @@ python3 scripts/airgap/site_tools.py deploy COMMIT DIR --qualify [--model-id ID]
 After the deploy it asks the rows of this pod's `TOOL_RESEARCH_TOOLS` that gate, on the invented sources, without the live tools and with them, beside each other. A row that comes out differently is asked
 twice more both ways, and most of the three count. Then each tool is asked the first `question` in its cases. Code: `eval/site_tool_qualification.py`.
 
-- **Lost:** the rows that pass without and fail with, by name, with the tools that were called there. Exit 1, also when the model goes away after a loss that two of the three turns show; the last line then says both. The tools stay live. Narrow the description, or put the commit before it live again.
+- **Lost:** the rows that pass without and fail with, by name, with the tools that were called there. Exit 1, also when the model leaves something unanswered beside a loss that two of the three turns show; the last line then says both. The tools stay live. Narrow the description, or put the commit before it live again.
 - **No result** (exit 3) is neither good nor bad: the model gave no finished answer in a row three times (`no answer`, and the rest is not asked), it passes no row even without the tools, or the connection ended before the last line. Look at the model and run it again.
 - **A tool called in vain costs no row** when the model still makes the row's reads and answers right. Counts of calls are not compared there.
 - **NOT chosen**, or other arguments: the description does not say what the user's words say. It is no lost row.

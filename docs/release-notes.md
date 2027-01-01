@@ -5131,5 +5131,7 @@ Nothing is removed from the extension surface.
 - After a tool listed a directory below the one you named, the answer may read the files listed there.
 - `try`, `status` and `deploy --qualify` of `site_tools.py` say what is missing or not known; a lost row counts also when the model goes away after it.
 - Authors of drafts need [access to Rosetta – Medium](deploy.md#site-tool-drafts). Without tools of your own nothing changes.
+- A comment such as `SECOND PASS: READ THE FILE` in a text from z/OS is shown whole. Before, the word behind `PASS:` was hidden as if it were a password.
+- More written forms of passwords are hidden in texts from z/OS.
 
 Nothing is removed from the extension surface.

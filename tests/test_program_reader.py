@@ -630,9 +630,16 @@ def test_a_request_in_another_form_reaches_no_server(asked: dict[str, str]) -> N
 @pytest.mark.parametrize("before", [0, 50, 55, 61])
 def test_a_password_in_a_program_is_not_shown_wherever_a_line_ends(before: int) -> None:
     """A line of data holds 64 bytes, so the value can stand on the line behind its key word."""
-    data = failing_program(QTSTJCL=ebcdic("X" * before + " PASSWORD=ZQ7KEY9,CLASS=A".ljust(80)))
+    data = failing_program(QTSTJCL=ebcdic("X" * before + " PASSWORD=ZQ7KEY9,CLASS=A".ljust(110) + '{"password": "one ZQ7KEY9"}'.ljust(64)))
     text, _, _ = _call(data, show="part", section="QTSTJCL")
     assert "ZQ7" not in text and "KEY9" not in text and "CLASS=A" in text
+
+
+def test_a_program_that_tells_of_its_second_pass_hides_no_word_of_it() -> None:
+    """The same words as a phrase, whose operand stands on the line before, stay hidden."""
+    data = failing_program(QTSTDATA=ebcdic('SECOND PASS: READ THE FILE {"pass": true}'.ljust(64) + "ALU QTST PHRASE('NOW ".rjust(64) + "FIRST PASS: SORT THE FILE')".ljust(64)))
+    text = _call(data, show="part", section="QTSTDATA")[0]
+    assert 'SECOND PASS: READ THE FILE {"pass": true}' in text and "FIRST PASS: " in text and "SORT" not in text
 
 
 # CLC 0(8,5),VALUE; L 3,VALUE; LH 4,VALUE; MVC 0(8,4),VALUE; LA 1,VALUE; LA 1,the message, SVC 35; L 1,VALUE, SVC 13; the message with the value in it.

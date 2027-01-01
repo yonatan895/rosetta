@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from rosetta.ebcdic import IN_1047
-from rosetta.mcp.logon_screen import VALUE_WORDS
+from rosetta.mcp.logon_screen import KEY_QUOTE, KEYED_VALUE, NO_LITERAL, VALUE_WORDS
 from rosetta.program_reader import instructions
 
 PROGRAM_MAX: Final = 4 * 1024 * 1024  # bytes of a program in storage; the format itself ends at 16 MiB
@@ -38,7 +38,9 @@ PROLOG: Final = 16
 # A value behind a key word, in the characters of the program, where a line end stands for what is no character. In ASCII the word and its sign
 # stand together: instructions give a word of two letters by chance.
 _SECRET, _SECRET_IN_ASCII = (
-    re.compile(rf"(?i)\b((?:{VALUE_WORDS})[{between}]{{0,8}}(?:[=:]|\())(?:(?<!\()[ \n]{{0,8}})?['\"(]?([^\s,;)'\"]{{1,64}})") for between in (r" \n", " ")
+    re.compile(rf"(?i)\b(?P<key>(?:{VALUE_WORDS})(?P<quote>{KEY_QUOTE})?[{between}]{{0,8}}(?:[=:]|\())"
+               rf"(?(quote)[ \n]{{0,8}}{NO_LITERAL}|(?:(?<!\()[ \n]{{0,8}})?['\"(]?)(?P<value>(?(quote){KEYED_VALUE}|[^\s,;)'\"]{{1,64}}))")
+    for between in (r" \n", " ")
 )
 
 
@@ -49,8 +51,8 @@ def _secrets(text: bytes, characters: bytes = IN_EBCDIC) -> tuple[set[int], set[
     words: set[int] = set()
     values: set[int] = set()
     for found in (_SECRET if characters is IN_EBCDIC else _SECRET_IN_ASCII).finditer(said):
-        words.update(range(*found.span(1)))
-        values.update(range(*found.span(2)))
+        words.update(range(*found.span("key")))
+        values.update(range(*found.span("value")))
     return words, values
 
 

@@ -14,8 +14,8 @@ says nothing of the core: that is qualified without these tools, by its own comm
 
 The programs run in the site's own runner, on what the invented sources give. The output has names of rows and of tools and
 fixed words, never a question, an argument or a text. The last line is one of `contract.COMPARED`, or says that there is no result.
-Exit: 0 no row is lost, 1 at least one is, 2 refused, 3 it broke off, 4 no result, for want of answers or of a row that passes without the tools. Where the
-answers end after a loss that most of the three turns show, it is 1."""
+Exit: 0 no row is lost, 1 at least one is, 2 refused, 3 it broke off, 4 no result, for want of answers or of a row that passes without the tools. Where answers
+are missing beside a loss that most of the three turns show, it is 1."""
 
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ def chosen(asked: Asked, own: Mapping[str, Any], names: AbstractSet[str]) -> str
 
 
 def result(rows: Mapping[str, Row], own: Mapping[str, str]) -> tuple[int, str]:
-    """The exit code and the last line. A loss that is proven stands, whatever the model leaves unanswered after it."""
+    """The exit code and the last line. A loss that is proven stands, whatever the model leaves unanswered beside it."""
     lost = any(row.lost for row in rows.values())
     if any(row.unanswered for row in rows.values()) or NO_ANSWER in own.values():
         if any(row.proven for row in rows.values()):

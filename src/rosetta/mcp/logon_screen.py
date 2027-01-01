@@ -64,11 +64,20 @@ _FTP_PROGRAM_RE = re.compile(r"(?i)(?:\A|,)PGM\s*=\s*FTP(?=[\s,]|\Z)")
 _DOTTED_HOST_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 _FTP_INPUT_DDS = frozenset({"INPUT", "SYSIN"})
 
+# "SECOND PASS: READ THE FILE" is a run over data and no password: a number stands before it, and behind the
+# colon a sentence that opens with one of these verbs and an article. All that this shows more is the verb. One that
+# ends in a quote and a bracket may be the phrase of an operand.
+_NO_RUN = (
+    r"(?:(?<!\b(?:1st|2nd|3rd)[ \t])(?<!\b(?:first|third|final)[ \t])(?<!\b(?:second|fourth)[ \t])"
+    r"|(?!pass[ \t]?:[ \t]{1,8}(?:assign|build|calculate|check|clear|close|collect|compare|copy|count|create|delete|fill|find|"
+    r"load|match|merge|move|open|print|process|read|resolve|scan|select|sort|update|validate|write)"
+    r"[ \t]{1,8}(?:the|an?|all|each|every)[ \t]{1,8}[a-z]+(?![\w#$@=:(/-]|[^'\"\n]{0,100}['\"]\))))"
+)
 # Password keywords as RACF, TSO and JCL spell them (any case): ADDUSER/ALTUSER/
 # PASSWORD/LOGON operands, their NEW* forms, and PassTicket/session key operands.
 PASSWORD_WORDS = (
     r"new(?:password|passwd|passphrase|phrase|pass|pw)|"
-    r"password|passwd|passphrase|phrase|pass|pwd|pw|"
+    rf"password|passwd|passphrase|phrase|{_NO_RUN}pass|pwd|pw|"
     r"keymasked|keyencrypted|sesskey"
 )
 # Key words of the key=value form, for each caller's own pattern.
@@ -111,6 +120,23 @@ TOKEN = rf"(?:{JOIN}{_NO_KEY}|[A-Za-z0-9._~+/=-])"
 
 # A quoted value; the byte cap or the end of a record can cut its closing quote off.
 QUOTED = rf"\"(?:{MARK}|[^\"\n])*+\"?|'(?:{MARK}|[^'\n])*+'?"
+
+# A key between quotes, as JSON, YAML and the texts of programs write it: the quote behind its word, which a string can
+# double or escape; no secret (a truth value, nothing, or an object, whose own keys tell); and the value to its end,
+# which is not the next key.
+KEY_QUOTE = r"\\{0,3}['\"]{1,2}"
+NO_LITERAL = (
+    r"(?!(?:true|false|null|none|~)(?:[ \t]*(?:[,;\n]|[}\])](?!\w))|[ \t]+(?:\#|//))"
+    r"|(?:\\?\"\\?\"|\\?'\\?')[ \t]*(?:[,;}\])\n]|\Z)"
+    r"|\[\s*\]|(?:\[\s*)?\{(?:\s*(?:\}|\\{0,3}['\"]{1,2}[\w.$-]{1,64}\\{0,3}['\"]{1,2}\s*:)|[ \t]*\n))"
+)
+_TO_ITS_QUOTE = r"(?:\"(?:\\[^\n]|[^\"\\\n])*+\"?)++|(?:'(?:\\[^\n]|[^'\\\n])*+'?)++"
+KEYED_VALUE = (
+    r"(?:\\\"(?:\\{3}\"|(?!\\\")[^\n])*+(?:\\\")?|\\'(?:\\{3}'|(?!\\')[^\n])*+(?:\\')?"
+    r"|\"\"(?=[^\s,;}\])])(?:\"{4}|(?!\"\")[^\n])*+(?:\"\")?"
+    rf"|{_TO_ITS_QUOTE}|\[(?:{_TO_ITS_QUOTE}|[^\]\"'{{]){{0,400}}+\]?"
+    rf"|(?!(?:{VALUE_WORDS})(?:{KEY_QUOTE})?\s*[=:])(?:[^\s,;}}\]]|[}}\]](?![\s,;}}\]]))++)"
+)
 
 _NETRC_KEYS = frozenset({"login", "password", "account"})
 

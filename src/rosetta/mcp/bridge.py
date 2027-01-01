@@ -292,7 +292,10 @@ _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _GAP = rf"(?:\s++|{TO_VALUE})"
 _VALUE = rf"(?:{QUOTED}|(?:{JOIN}|[^\s,;])++)"
-_KV_SECRET_RE = re.compile(rf"(?i)\b({VALUE_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})")
+_KV_SECRET_RE = re.compile(
+    rf"(?i)\b({VALUE_WORDS})(?:({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})"
+    rf"|({logon_screen.KEY_QUOTE}{_GAP}*[=:]{_GAP}*){logon_screen.NO_LITERAL}{logon_screen.KEYED_VALUE})"
+)
 _SPACE_PASSWORD_RE = re.compile(
     rf"(?i)\b(password|passwd|passphrase)(\s*+{NEXT_WORD}(?!\s*[^\s,;]+,)\s*+|\s++)"
     r"(?!(?:is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|"

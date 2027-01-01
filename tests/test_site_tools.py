@@ -962,7 +962,8 @@ class Namespace:
         self.runner.ways_out = []
         self.agent = {"reads": list(contract.READS)}
         self.meanwhile = lambda: None  # done while the pod judges
-        self.answers = True  # whether what is written has an answer; "never": it does not even arrive
+        self.answers = True  # whether what is written has an answer; "never": it does not even arrive; "last": nothing has one after it
+        self.away = False
 
     def ask(self, what: str, body: bytes) -> dict:
         try:
@@ -985,6 +986,8 @@ class Namespace:
         def done(out=b"", err=b""):
             return subprocess.CompletedProcess(words, 1 if err else 0, out, err)
         if words[0] == "get":
+            if self.away:
+                return done(err=b"no answer in time")
             found = self.config if words[1] == "configmap" else {"kind": "Deployment"} if self.on else None
             return done(json.dumps(found).encode() if found else b"")
         if words[0] == "exec":
@@ -996,7 +999,8 @@ class Namespace:
         if (words[0] == "create") is bool(there) or config["metadata"].get("resourceVersion") != there:
             return done(err=b"Error from server (Conflict): the object has been modified")
         self.write(config)
-        return done(err=b"" if self.answers else b"no answer in time")
+        self.away = self.answers == "last"
+        return done(err=b"" if self.answers is True else b"no answer in time")
 
 
 @pytest.fixture
@@ -1070,7 +1074,7 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
 
 @pytest.mark.parametrize(("code", "said", "exit_code"), [
     (0, "Lost: none\nResult: no row is lost", 0), (1, "Lost: read_needed\nResult: a row is lost", 1),
-    (1, "Result: a row is lost, and then the model gave no more answers", 1), (4, "Result: no result", 3), (3, "", 3), (1, "", 3),
+    (1, "Result: a row is lost, and the model did not answer everything", 1), (4, "Result: no result", 3), (3, "", 3), (1, "", 3),
     (0, "row  without  with", 3), (1, "Result: no row is lost", 3)],
     ids=["none", "a-row", "a-row-and-then-no-answers", "no-result", "broke-off", "no-connection", "the-connection-ended", "the-connection-broke-behind-the-page"])
 def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clone, namespace, monkeypatch, capfd, tmp_path, code, said, exit_code):
@@ -1161,7 +1165,11 @@ def test_a_deploy_that_breaks_off_or_meets_another_leaves_a_whole_set(clone, nam
     namespace.config, namespace.answers = None, False  # written, and only the answer is lost
     assert site_tools.main(ask) == 0 and "Live now: site_compare, site_total" in capsys.readouterr().out
     namespace.write(theirs)
-    namespace.answers = True
+    namespace.answers = "last"
+    assert site_tools.main(ask) == 2
+    assert "gave no answer, so nobody knows which set is live. Look with: " in capsys.readouterr().err and set(namespace.config["data"]) != set(theirs["data"])
+    namespace.write(theirs)
+    namespace.answers, namespace.away = True, False
     namespace.runner.judge = lambda _: (_ for _ in ()).throw(service.Refused(503, "outside"))
     assert site_tools.main(ask) == 2
     assert "site_compare got no verdict: something else than the tool ended its process in the pod" in capsys.readouterr().err
@@ -1355,10 +1363,10 @@ def test_an_authors_key_stays_in_one_process_and_sends_nothing_but_drafts(lent, 
     assert len(web.asked) == 1
 
     # No word of a server is shown, a key follows no redirect, and one that is not known any more ends the program.
-    for status, told in ((302, "HTTP 302"), (400, "may use the model Rosetta - Medium"), (403, "may make keys"), (500, "HTTP 500"), (401, "does not know this API key")):
+    for status, told in ((302, "HTTP 302"), (400, "The usual cause .* Rosetta - Medium.* tell the operators"), (403, "may make keys"), (500, "HTTP 500"), (401, "does not know this API key")):
         web.answers = [status]
         code, said = run()
-        assert code == 2 and told in said.err and "upstream" not in said.err
+        assert code == 2 and re.search(told, said.err) and "upstream" not in said.err
     assert [one[0] for one in web.asked] == ["/api/chat/completions"] * 6
     shown = lent.until("Nobody can use the key here any more")
     assert lent.process.wait(10) == 0 and not lent.path.exists()
