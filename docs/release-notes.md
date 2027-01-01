@@ -5143,3 +5143,11 @@ Nothing is removed from the extension surface.
 - The author's program ends when its key is refused. Without tools of your own you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-01 JCL, REXX and skeletons are read by stricter rules
+
+- A read with its members says what it searched a text for, and that it did not search one that is neither JCL, a system's start member nor REXX. Names in quoted texts and comments of REXX are no calls.
+- An ISPF skeleton is named as one and gets no steps. A `PARM` over two lines is read whole.
+- Fewer ordinary lines, and more written forms of passwords, are hidden.
+
+Nothing is removed from the extension surface.

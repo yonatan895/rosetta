@@ -165,15 +165,15 @@ _READS_M = f"//P1 EXEC PGM=X\n{_DD}&A..CNTL(M)\n"
     # procedure calling another is gone through with the statements that stand after its EXEC.
     (f"{_LIB}//P PROC\n//T EXEC Q\n//P1.D DD DSN=NEW.CNTL(M)\n// PEND\n//S EXEC P\n//P1.D DD DSN=JOB.CNTL(M)\n",
      {"PROD.A(Q)": f"// SET A=OLD\n{_READS_M}"}, ["JOB.CNTL(M)", "PROD.A(Q)", "NEW.CNTL(M)"],
-     ("&A..CNTL(M)", "not_followed", "replaced")),
+     ("OLD.CNTL(M)", "not_followed", "replaced")),
     # The override of an INCLUDE after the EXEC counts; of one that was not read nothing is known.
     (f"{_LIB}//S EXEC P\n// INCLUDE MEMBER=I\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}", "PROD.A(I)": f"//P1.{_DD[2:]}NEW.CNTL(M)\n"},
-     ["PROD.A(P)", "PROD.A(I)", "NEW.CNTL(M)"], ("&A..CNTL(M)", "not_followed", "replaced")),
+     ["PROD.A(P)", "PROD.A(I)", "NEW.CNTL(M)"], ("OLD.CNTL(M)", "not_followed", "replaced")),
     (f"{_LIB}//S EXEC P\n// INCLUDE MEMBER=I\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}", "PROD.A(I)": "denied"},
-     ["PROD.A(P)", "PROD.A(I)"], ("&A..CNTL(M)", "not_followed", "include_dd")),
+     ["PROD.A(P)", "PROD.A(I)"], ("OLD.CNTL(M)", "not_followed", "include_dd")),
     # Output, a file of z/OS UNIX or another DD takes the procedure's data set away; an empty SYSOUT= does not.
     (f"{_LIB}//S EXEC P\n//P1.D DD SYSOUT=*\n//T EXEC P\n//P1.D DD PATH='/u/x'\n//U EXEC P\n//P1.D DD DDNAME=E\n",
-     {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}"}, ["PROD.A(P)"], ("&A..CNTL(M)", "not_followed", "replaced")),
+     {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}"}, ["PROD.A(P)"], ("OLD.CNTL(M)", "not_followed", "replaced")),
     (f"{_LIB}//S EXEC P\n//P1.D DD SYSOUT=\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}"}, ["PROD.A(P)", "OLD.CNTL(M)"],
      ("OLD.CNTL(M)", "read", "")),
     # An INCLUDE sets a symbol for the statements after it, in either arm of an IF, for neither is skipped.
@@ -467,6 +467,42 @@ def test_system_members_and_rexx_are_followed_where_the_library_is_known():
     assert _map(result)[-1] == ("INTERPRET", "not_followed", "dynamic", "PAYMAIN", 6)
     sent, result = _run({"MY.EXEC(PAYMAIN)": rexx}, "MY.EXEC(PAYMAIN)", site=SITE)
     assert sent == ["MY.EXEC(PAYMAIN)"] and _map(result)[0][:3] == ("payinit", "not_followed", "library")
+
+
+@pytest.mark.parametrize(("text", "called"), [
+    ("/* daily check */\ncall E2\n", ["E2"]),  # the word REXX is not needed
+    ("main: /* an exec of REXX */\ncall E2\n", ["E2"]),
+    ("/* daily check */\nparse arg x\nif x = 1 then call E2; else '%E3 x'\n", ["E2", "E3"]),
+    ("/* daily check */\n CALL E2;".ljust(91) + "00000010\n", None),  # PL/I, with numbers
+    ("/* daily check */\n CALL PLITDLI  (E1,\n   E2); X = 1\n", None),
+    ("/* daily check */\nPROC 0\nSET A = 1\nCALL E2\n", None),  # CLIST
+    ("/* REXX */\nqueue '/*'\ncall E2\nexit\n/* the end */\n", ["E2"]),
+    ("/* REXX */\nqueue \"/*\"\ncall local\nexit\nlocal: return\n/* the end */\n", []),
+    ("/* REXX */\n/* one /* in another */ call E9 */\ncall E2\n", ["E2"]),
+    ("/* REXX */\nsay 'please call the desk'\nx = \"%Box size\"\nsay 'a' ,\n '%E9'\n", []),
+    ("/* REXX */\naddress TSO \"EX 'MY.LIB(E4)'\"\nl1: \"%E5\"\naddress TSO,\n '%E6'\n", ["E4", "E5", "E6"]),
+])
+def test_an_exec_calls_what_stands_in_its_clauses_and_not_in_its_texts(text, called):
+    _, result = _run({"SYS2.EXEC(MAIN)": text}, "SYS2.EXEC(MAIN)", site=SITE)
+    names = [name.partition("(")[2].removesuffix(")") for name, *_ in _map(result)]
+    assert names == (called or []) and ("It was not searched" in result.paragraph()) == (called is None)
+
+
+@pytest.mark.parametrize(("name", "text", "says"), [
+    ("PAY01", "       COPY CUSTREC.\n       CALL 'DATECNV'.\n", "It was not searched for members it uses: only JCL, LOADxx, IEASYSxx and REXX are."),
+    ("PAYSKEL", ")SEL &TEST = Y\n//S EXEC PAYPROC\n)ENDSEL\n", "It is an ISPF skeleton, from which JCL is made, so it was not searched for members it uses."),
+    ("PAYJOB", "//J JOB 1\n", "It was searched for its procedures, INCLUDE members and the members its DD statements name, and none of them was read."),
+    ("PAYEXEC", "/* REXX */\nexit\n", "It was searched for the execs it calls, and none of them was read."),
+])
+def test_a_member_of_which_none_is_read_says_what_it_was_searched_for(name, text, says):
+    _, result = _run({f"A.B({name})": text}, f"A.B({name})")
+    assert result.paragraph().startswith(f"Read {name}. {says}\n")
+    assert (says in result.map_text()) == says.startswith(("It was not", "It is"))
+
+
+def test_the_map_names_what_a_symbol_makes_of_a_name():
+    _, result = _run({JOB: "// SET LIB=A.DATA,P=SORT\n//S EXEC PGM=&P\n//D DD DISP=SHR,DSN=&LIB\n//E DD DISP=SHR,DSN=&NONE..X\n"})
+    assert [name for name, *_ in _map(result)] == ["SORT", "A.DATA", "&NONE..X"]
 
 
 def test_the_site_map_gives_the_one_systems_symbols_and_libraries():

@@ -103,6 +103,8 @@ NOT_BEFORE: Final = "found behind what was not searched ({libraries})"
 BEHIND: Final = "{what} was found in {library}, behind what was not searched ({libraries})"  # a doubt on a step
 NOT_IN: Final = "not in {libraries}"
 NOT_SOUGHT: Final = "not searched for it: {libraries}"
+SKELETON: Final = "it is an ISPF skeleton, from which JCL is made, so its steps are not told"
+NO_JOB: Final = "it does not begin with JCL, so it may be no job, and the steps are those of the JCL in it"
 ONLY_DEFINED: Final = "it only defines procedures, and no step calls them"
 OF_JCLLIB: Final = "a library of JCLLIB that is not known"
 UNKNOWN: Final = "its name is not known"
@@ -702,7 +704,12 @@ def _told(reading: Reading, target: str, text: str, whole: bool, step: str) -> l
     gaps = reading.gaps
     if not whole:
         gaps.short(FIRST_PART, target)
-    them = [one for job in reading.jobs(target, text, whole) for one in steps_of(job)]
+    skeleton = jcl.what_is(target, text) == "skeleton"
+    if skeleton:
+        gaps.left(SKELETON, target)
+    elif not jcl.begins_with_jcl(text):
+        gaps.left(NO_JOB, target)
+    them = [] if skeleton else [one for job in reading.jobs(target, text, whole) for one in steps_of(job)]
     all_known = not gaps.open and not any(one.doubts for one in them)
     fits = [[one for one in them if fit(one)] for fit in (  # the name in full, a part of it, the program
         lambda one: one.path == step, lambda one: step in one.names, lambda one: one.program.text == step)]

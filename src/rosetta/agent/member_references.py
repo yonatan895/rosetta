@@ -16,10 +16,10 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Final, Literal, NamedTuple
 
-from rosetta.agent.script_check import _JCL_OPERATIONS, _operand_end, _words
+from rosetta.agent.script_check import _JCL_OPERATIONS, _balanced, _operand_end, _words
 from rosetta.zos_names import MVS_MEMBER, exact_dataset_name
 
-What = Literal["jcl", "procedure", "load", "ieasys", "rexx", "other"]
+What = Literal["jcl", "procedure", "load", "ieasys", "rexx", "skeleton", "other"]
 # The closed reasons a name is not followed for. {detail} is a name in z/OS form. Approved 2026-12-24.
 NOT_FOLLOWED: Final[Mapping[str, str]] = MappingProxyType({
     "symbol": "the symbol {detail} has no value in what was read",
@@ -61,6 +61,7 @@ SYMBOL_CHARS_MAX: Final = 255  # as z/OS
 NESTED_MAX: Final = 15  # in-stream procedures that call each other, as z/OS
 _NULL: Final = "//"  # the operation of a null statement
 _JES: Final = "JES"  # of one for JES or a scheduler that can change a step
+_TAILORED: Final = "SKELETON"  # of a control statement of ISPF file tailoring, which makes JCL out of a skeleton
 _DECIDE: Final = ("COND", "RESTART", "TYPRUN")  # operands of JOB that decide whether a step runs
 
 # The forms of JCL that are carried out (ADR-0033, decision 7): what a step is put together from, and what changes nothing of its program, its
@@ -119,13 +120,28 @@ _NO_SUFFIX: Final = frozenset({"L", "NONE", "NOJES3", "EXCLUDE", "DEFAULT", ""})
 _LOADXX: Final[Mapping[str, str]] = MappingProxyType({"SYSPARM": "IEASYS", "IEASYM": "IEASYM", "NUCLST": "NUCLST"})
 _LOAD_FILTERS: Final = ("HWNAME", "LPARNAME", "VMUSERID")
 
-_REXX_COMMENT: Final = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
-_REXX_LABEL: Final = re.compile(r"^\s*([A-Za-z@#$!?_][\w@#$!?]*)\s*:", re.MULTILINE)
+# Its control statements stand in column 1. ")N" is a tab stop or a comment of a panel and tells nothing.
+_CONTROL: Final = re.compile(
+    r"^\)(?:BLANK|CM|DEFAULT|DO|DOT|ELSE|END(?:DO|DOT|REXX|SEL)|IF|IM|ITERATE|LEAVE|NOP|REXX|SEL|SETF?|TBA?)(?!\S)", re.MULTILINE)
+_REXX_TOKEN: Final = re.compile(r"/\*|'(?:[^'\n]|'')*'?|\"(?:[^\"\n]|\"\")*\"?|,[ \t]*\n")
+_REXX_COMMENT: Final = re.compile(r"/\*|\*/")
+_REXX_LABEL: Final = re.compile(r"^[ \t]*+([A-Za-z@#$!?_][\w@#$!?]*)\s*:", re.MULTILINE)
+# Where a clause begins; each string stands there as quotes around a filler, so that no word of a text is one of the exec.
+_REXX_CLAUSE: Final = r"(?:^|[;:]|(?<![\w@#$.!?])(?:THEN|ELSE|OTHERWISE)(?![\w@#$.!?]))[ \t]*+"
+_REXX_STRING: Final = r"(?:'\0*'|\"\0*\")"
 _REXX_USE: Final = re.compile(
-    r"(?<![\w@#$.])CALL\s+(?:'(?P<q>[^'\n]*)'|\"(?P<d>[^\"\n]*)\"|(?P<call>[A-Z@#$][\w@#$]*)|(?P<made>\())"
-    r"|[\"']\s*(?:EX|EXEC)\s+['\"]?'(?P<exec>[^'\"\n]+)'|[\"']\s*%(?P<cmd>[A-Z@#$][A-Z0-9@#$]{0,7})(?![A-Z0-9@#$])"
-    r"|(?<![\w@#$.])(?P<interpret>INTERPRET)\s", re.IGNORECASE)
-# What CALL may name that is no member: REXX and TSO functions, and ON and OFF.
+    rf"{_REXX_CLAUSE}(?:CALL\s+(?:(?P<text>{_REXX_STRING})|(?P<call>[A-Z@#$][\w@#$]*)|(?P<made>\())|(?P<interpret>INTERPRET)\s"
+    rf"|(?:ADDRESS\s+(?:[\w@#$!?.]+|{_REXX_STRING})\s+)?(?P<command>{_REXX_STRING}))", re.IGNORECASE | re.MULTILINE)
+_REXX_COMMAND: Final = re.compile(r"\s*(?:(?:EX|EXEC)\s+'(?P<exec>[^'\"\n]+)'|%(?P<cmd>[A-Z@#$][A-Z0-9@#$]{0,7})(?![A-Z0-9@#$]))", re.IGNORECASE)
+_REXX_BEGINS: Final = re.compile(r"\s*(?:[\w@#$!?]+[ \t]*:[ \t]*)?/\*(?P<rexx>[^\n]*REXX)?", re.IGNORECASE)
+# An exec without the word REXX: clauses that no other language has, or a call in a text that is neither PL/I, C nor CLIST.
+_REXX_OWN_CLAUSE: Final = re.compile(
+    rf"{_REXX_CLAUSE}(?:(?:SAY|PULL|ARG)[ \t]+[\w@#$!?'\"(.]|PARSE\s+(?:UPPER\s+)?(?:ARG|EXTERNAL|NUMERIC|PULL|SOURCE|VALUE|VAR|VERSION)\b|SIGNAL\s+ON\s"
+    r"|ADDRESS\s+['\"]?(?:TSO|ISPEXEC|ISREDIT|MVS|LINK|LINKMVS|LINKPGM|ATTACH|SYSCALL|SDSF|CONSOLE)\b)", re.IGNORECASE | re.MULTILINE)
+_REXX_CALL: Final = re.compile(r"^[ \t]*+CALL[ \t]+[A-Z@#$][\w@#$]*+(?![ \t]*[(])", re.IGNORECASE | re.MULTILINE)
+_NOT_REXX: Final = re.compile(r";[ \t]*+(?:[0-9]{8}[ \t]*+)?$|&[A-Z]|^[ \t]*+PROC[ \t]+[0-9]", re.IGNORECASE | re.MULTILINE)
+# The first record of JCL: a statement, or one for JES or for a scheduler; of a skeleton also a control statement.
+_BEGINS: Final = re.compile(r"//|%%|/\*(?!REXX)[A-Z$]+(?:\s|\Z)")
 _REXX_OWN: Final = _words(
     "ON OFF VALUE TIME DATE RANDOM TRACE LINEIN LINEOUT CHARIN CHAROUT STREAM SYSCALLS OUTTRAP MSG PROMPT SYSDSN "
     "LISTDSI SYSVAR MVSVAR STORAGE SYSCPUS SETLANG GETMSG BPXWDYN BPXWUNIX SYNTAX ALTLIB LENGTH SUBSTR")
@@ -374,7 +390,7 @@ def _operands(pieces: Sequence[tuple[int, str]], every: bool = False) -> tuple[O
     apostrophes, each with the line it starts on; `every`: also those that are left out between two commas."""
     found: list[Operand] = []
     depth, quoted, text, line = 0, False, "", 0
-    for number, piece in (*pieces, (0, ",")):
+    for number, piece in (*pieces, (0, ",")):  # so the comma ends the last one
         for char in piece:
             if char == "," and not depth and not quoted:
                 keyed = _KEYED.fullmatch(text)
@@ -385,6 +401,9 @@ def _operands(pieces: Sequence[tuple[int, str]], every: bool = False) -> tuple[O
             quoted ^= char == "'"
             depth += 0 if quoted else (char == "(") - (char == ")")
             text += char
+    if text := text[:-1]:  # a bracket or an apostrophe is still open
+        keyed = _KEYED.fullmatch(text)
+        found.append(Operand(keyed[1], keyed[2], line) if keyed else Operand("", text, line))
     return tuple(one for one in found if every or one.key or one.value)
 
 
@@ -414,7 +433,10 @@ def statements(text: str) -> tuple[tuple[Statement, ...], bool]:
         if head is None:
             return
         name, operation, line, written = head
-        one = Statement(name, operation, _operands(pieces), line, complete and not late, written=written)
+        if quoted and pieces:  # the apostrophe that is missing would have ended the text here
+            pieces[-1] = pieces[-1][0], pieces[-1][1].rstrip()
+        whole = complete and not late and _balanced("".join(piece for _, piece in pieces))
+        one = Statement(name, operation, _operands(pieces), line, whole, written=written)
         found.append(one)
         head, more, quoted, late = None, False, False, False
         step = step or operation == "EXEC"
@@ -443,7 +465,10 @@ def statements(text: str) -> tuple[tuple[Statement, ...], bool]:
                 found.append(Statement("", _JES, (), number, written=card))
             continue
         if not record.startswith("//"):
-            if step:  # data without its DD statement, which the system adds
+            if _CONTROL.match(record):
+                close(complete=not more)
+                found.append(Statement("", _TAILORED, (), number, written=record[:71].rstrip()))
+            elif step:  # data without its DD statement, which the system adds
                 close(complete=not more)
                 found.append(Statement("SYSIN", "DD", (Operand("", "*", number),), number, data=[record]))
                 end = ""
@@ -476,7 +501,8 @@ def statements(text: str) -> tuple[tuple[Statement, ...], bool]:
             more, behind = "THEN" not in card.split(), card.partition(" THEN")[2]
         elif head[1] and head[1] not in ("ELSE", "ENDIF", "PEND"):
             stop, quoted = _operand_end(card, start, quoted)
-            pieces.append((number, card[start:stop]))
+            # A text in apostrophes goes on up to column 71, also over the blanks that a transfer cuts off.
+            pieces.append((number, card.ljust(71)[start:] if quoted else card[start:stop]))
             more, behind = quoted or card[start:stop].endswith(","), card[stop:]
         if not more:
             past = marked and not behind and len(card) == 71  # its operands run into column 72, where z/OS does not read them
@@ -796,7 +822,7 @@ class _Jcl:
         if program is not None:
             back = program.value.startswith("*.")
             step.program = self.known(program.value)
-            yield self.reference("EXEC PGM", program.value, program.line, _NoValue("back" if back else "program"))
+            yield self.reference("EXEC PGM", step.program.text, program.line, _NoValue("back" if back else "program"))
             return
         named = one.value("PROC") or (Operand("", one.first, one.line) if one.first else None)
         if named is None:
@@ -869,6 +895,7 @@ class _Jcl:
         data_set = one.value("DSN", "DSNAME")
         if data_set is None or _plain(data_set.value) == "NULLFILE":
             return
+        written = self.known(data_set.value).text
         dd = self.dd.rpartition(".")[2]
         how = "DD " + (self.dd if "." in self.dd or not self.step else f"{self.step}.{self.dd}")
         of = self.scope.of or Call()
@@ -887,9 +914,9 @@ class _Jcl:
             if dd in _LOAD_DDS:
                 raise _NoValue("load")
         except _NoValue as fault:
-            yield self.reference(how, data_set.value, data_set.line, fault)
+            yield self.reference(how, written, data_set.line, fault)
             return
-        yield self.reference(how, data_set.value, data_set.line, member=member, libraries=(library,))
+        yield self.reference(how, written, data_set.line, member=member, libraries=(library,))
 
 
 # ---- LOADxx, IEASYSxx and REXX ----------------------------------------------------------------
@@ -967,25 +994,56 @@ def _ieasys(text: str, found_in: str, site: Site, libraries: tuple[str, ...]) ->
             yield Reference("a parameter", one.key or one.value, found_in, one.line, reason="parameter")
 
 
+def _rexx_texts(text: str) -> tuple[str, str]:
+    """The text with its comments blanked, and the same with every string filled, each character in its place. A comment can hold
+    another one, a comment sign in a string is none, and a comma at the end of a line joins the next one to it."""
+    plain, filled, at = list[str](), list[str](), 0
+    while token := _REXX_TOKEN.search(text, at):
+        one, end = token[0], token.end()
+        if one == "/*":
+            depth = 1
+            while depth and (sign := _REXX_COMMENT.search(text, end)):
+                depth, end = depth + (1 if sign[0] == "/*" else -1), sign.end()
+            end = len(text) if depth else end
+            blank = re.sub(r"[^\n]", " ", text[token.start():end])
+            parts = blank, blank
+        elif one[0] == ",":
+            parts = one, " " * len(one)
+        else:
+            closed = len(one) > 1 and one[-1] == one[0]
+            parts = one, one[0] + "\0" * (len(one) - 1 - closed) + one[0] * closed
+        plain += text[at:token.start()], parts[0]
+        filled += text[at:token.start()], parts[1]
+        at = end
+    return "".join([*plain, text[at:]]), "".join([*filled, text[at:]])
+
+
 def _rexx(text: str, found_in: str, site: Site) -> Iterator[Reference]:
-    """CALL name, "%name" and "EXEC 'library(member)'". A function written name(...) is not told
+    """CALL name, and "%name" and "EXEC 'library(member)'" where the string is a command. A function written name(...) is not told
     apart from an array or a built-in one and is not looked for."""
-    plain = _REXX_COMMENT.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), text)
-    labels = {name.upper() for name in _REXX_LABEL.findall(plain)}
+    plain, filled = _rexx_texts(text)
+    labels = {name.upper() for name in _REXX_LABEL.findall(filled)}
     libraries = site.order_with(found_in.partition("(")[0])
-    for match in _REXX_USE.finditer(plain):
-        line = plain.count("\n", 0, match.start()) + 1
+    for match in _REXX_USE.finditer(filled):
+        line = plain.count("\n", 0, match.end()) + 1
         if match["interpret"] or match["made"]:
             yield Reference("REXX", "INTERPRET" if match["interpret"] else "CALL (", found_in, line, reason="dynamic")
             continue
-        if match["exec"]:
-            try:
-                library, member = _data_set(match["exec"].upper(), Scope(), site)
-                yield Reference("REXX EXEC", match["exec"], found_in, line, member, (library,), what="rexx")
-            except _NoValue as fault:
-                yield Reference("REXX EXEC", match["exec"], found_in, line, reason=fault.reason, detail=fault.detail)
-            continue
-        written = match["q"] or match["d"] or match["call"] or match["cmd"] or ""
+        string = match["text"] or match["command"]
+        said = "" if string is None else plain[match.end() - len(string):match.end()]
+        said = said[1:-1].replace(said[:1] * 2, said[:1])
+        written = said if match["text"] else match["call"] or ""
+        if match["command"]:
+            if (command := _REXX_COMMAND.match(said)) is None:
+                continue
+            if command["exec"]:
+                try:
+                    library, member = _data_set(command["exec"].upper(), Scope(), site)
+                    yield Reference("REXX EXEC", command["exec"], found_in, line, member, (library,), what="rexx")
+                except _NoValue as fault:
+                    yield Reference("REXX EXEC", command["exec"], found_in, line, reason=fault.reason, detail=fault.detail)
+                continue
+            written = command["cmd"]
         name = written.upper()
         if name in _REXX_OWN or match["call"] and name in labels:
             continue
@@ -996,16 +1054,33 @@ def _rexx(text: str, found_in: str, site: Site) -> Iterator[Reference]:
 
 # ---- one text ---------------------------------------------------------------------------------
 
+def begins_with_jcl(text: str) -> bool:
+    first = next((record for record in text.split("\n") if record.strip()), "")
+    return _BEGINS.match(first) is not None or _CONTROL.match(first) is not None
+
+
+def _is_rexx(text: str) -> bool:
+    """An exec begins with a comment, also behind a label. Where that does not say REXX, its clauses do."""
+    begins = _REXX_BEGINS.match(text)
+    if begins is None or begins["rexx"]:
+        return begins is not None
+    filled = _rexx_texts(text)[1]
+    return _REXX_OWN_CLAUSE.search(filled) is not None or _REXX_CALL.search(filled) is not None and _NOT_REXX.search(filled) is None
+
+
 def what_is(target: str, text: str) -> What:
     """What a text is, by its member name and its first lines."""
     member = target.partition("(")[2].removesuffix(")")
-    if any(one.operation not in ("", _NULL, _JES) for one in statements("\n".join(text.split("\n")[:200]))[0]):
-        return "jcl"
+    if begins_with_jcl(text):
+        if _CONTROL.search(text) and any(one.operation == _TAILORED for one in statements(text)[0]):
+            return "skeleton"
+        if any(one.operation not in ("", _NULL, _JES) for one in statements("\n".join(text.split("\n")[:200]))[0]):
+            return "jcl"
     if re.fullmatch(r"LOAD[A-Z0-9#$@]{2}", member):
         return "load"
     if re.fullmatch(r"IEASYS[A-Z0-9#$@]{2}", member):
         return "ieasys"
-    return "rexx" if re.match(r"\s*/\*[^\n]*REXX", text, re.IGNORECASE) else "other"
+    return "rexx" if _is_rexx(text) else "other"
 
 
 def read(text: str, what: What, found_in: str, site: Site, scope: Scope | None = None,

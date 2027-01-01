@@ -252,7 +252,7 @@ def test_a_password_that_its_use_or_key_word_gives_away_is_not_shown(where: str)
     for asked in ({"method": "open"}, {}):
         text, result, _ = _call(_with_password(where), **asked)
         assert not result["isError"] and "ZQ7" not in text
-        assert asked or where != "constant" or "PASSWORD [REDACTED]" in text
+        assert asked or where != "constant" or "PASSWORD = [REDACTED];" in text
 
 
 def test_a_text_that_nothing_marks_is_shown() -> None:

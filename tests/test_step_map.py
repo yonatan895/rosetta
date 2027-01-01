@@ -923,4 +923,49 @@ def test_a_file_whose_dd_name_is_set_at_run_time_is_no_dd_of_that_name(monkeypat
 
 
 def test_a_text_with_two_slashes_is_no_jcl() -> None:
-    assert [jcl_rules.what_is("QTST.C(MAIN)", text) for text in ("//\n// A PROGRAM\n//\nint main() {}\n", "/*REXX*/\nSAY 1\n", "//A DD DUMMY\n")] == ["other", "rexx", "jcl"]
+    assert [jcl_rules.what_is("QTST.C(MAIN)", text) for text in (
+        "//\n// A PROGRAM\n//\nint main() {}\n", "/*REXX*/\nSAY 1\n", "//A DD DUMMY\n", "\n/*JOBPARM L=1\n//A EXEC B\n", "A NOTE\n//A EXEC B\n")] == ["other", "rexx", "jcl", "jcl", "other"]
+
+
+def steps(text: str) -> tuple[list[str], list[str]]:
+    """The names in the list of steps, and what is not resolved."""
+    lines, _ = step({f"{JCL}(JOB)": f"{text}//LAST EXEC PGM=QTSTA\n"}, name="")  # so there is more than one
+    return [line.split()[0] for line in part(lines, lines[0])[1:] if not line.startswith("LAST")], part(lines, "Not resolved:")
+
+
+@pytest.mark.parametrize("before", ["//* THIS JOB CHECKS THE PASSWORD", "//S0 EXEC PGM=QTSTB\n//SYSIN DD *\n DELETE A.B PASSWORD", "//S0 EXEC PGM=QTSTB\n//IN DD DSN=A.B,PASSWORD="])
+def test_no_step_is_lost_behind_a_word_for_a_password(before: str) -> None:
+    assert steps(f"//J JOB 1\n{before}\n//S1 EXEC PGM=QTSTA\n")[0] == ["S0"] * ("S0" in before) + ["S1"]
+
+
+def test_what_is_hidden_in_jcl_changes_nothing_of_its_statements() -> None:
+    """Against the statements of the text as it stands: only characters of values differ, and none of a password is left."""
+    rng = random.Random(7)
+    forms = ("//J{n} JOB (1),'X',USER=BOB,PASSWORD={p}", "//J{n} JOB 1,PASSWORD=({p},{p}),\n//  CLASS=A", "//S{n} EXEC PGM=A,PARM='PASSWORD={p}'", "//S{n} EXEC PGM=A,PARM=(X,'PWD={p},Y'),\n//  COND=EVEN",
+             "//S{n} EXEC PGM=A,PARM='LOGON BOB/{p}'", "//D{n} DD *\n PASSWORD({p})\n ALU BOB PASSWORD -\n ({p})", "//* PASSWORD", "//D{n} DD *\n DELETE A PASSWORD",
+             "//D{n} DD DSN=A.B(M),DISP=SHR", "//S{n} EXEC P,PASSWORD={p},X=1", "//", "/*", "//* PASSWORD={p}")
+    for _ in range(300):
+        text = "\n".join(rng.choice(forms).format(n=n, p=rng.choice(("QXJZ1", "'QXJZ1'", "QXJZ12"))) for n in range(rng.randint(1, 7)))
+        read = bridge.blanked_zos_text(text)
+        assert "QXJZ" not in read and "QXJZ" not in bridge.screen_zos_text(read), text
+        said, there = (jcl_rules.statements(one)[0] for one in (read, text))
+        assert [(one.name, one.operation, one.line, one.complete, [(o.key, len(o.value)) for o in one.operands], len(one.data)) for one in said] == [
+            (one.name, one.operation, one.line, one.complete, [(o.key, len(o.value)) for o in one.operands], len(one.data)) for one in there], text
+
+
+def test_a_parm_over_two_lines_keeps_the_blanks_up_to_column_71() -> None:
+    first = "//RUN EXEC PGM=QTSTA,PARM='DAILY"
+    lines, _ = step({f"{JCL}(JOB)": f"{first}\n//             REPORT'\n"})
+    assert any(line.endswith("PARM DAILY" + " " * (71 - len(first)) + "REPORT") for line in lines)
+
+
+def test_a_text_that_is_no_plain_job_is_told_as_that() -> None:
+    job = "//S1 EXEC PGM=QTSTA\n//IN DD DSN=A.B,DISP=SHR\n"
+    assert steps(f"{job})SEL &TEST = Y\n// DD DSN=A.C,DISP=SHR\n)ENDSEL\n") == ([], [f"- it is an ISPF skeleton, from which JCL is made, so its steps are not told: {JCL}(JOB)"])
+    assert steps(f"{job}//SYSIN DD *\n)SEL &TEST = Y\n/*\n") == (["S1"], ["- nothing that was looked for"])
+    assert steps(f"HOW TO RUN IT\n{job}") == (["S1"], [f"- it does not begin with JCL, so it may be no job, and the steps are those of the JCL in it: {JCL}(JOB)"])
+
+
+def test_a_bracket_that_stays_open_is_told() -> None:
+    lines, _ = step({f"{JCL}(JOB)": "//RUN EXEC PGM=QTSTA\n//IN DD DSN=A.B(M1   ),DISP=SHR\n"})
+    assert f"Not worked out: //IN DD DSN=A.B(M1   ),DISP=SHR in {JCL}(JOB) line 2; what follows may differ." in lines

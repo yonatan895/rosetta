@@ -151,7 +151,14 @@ ROOT_IN_PART: Final = "Only a part of {root} itself was used."
 ROOT_NO_ROOM: Final = "The text of {root} itself was left out for space."
 # The ledger line of a member that was read and then left out.
 NO_ROOM_LINE: Final = "z/OS read of {target} not used{when}, outcome: {outcome}: its text was left out for space."
-LINE_NONE: Final = "Read {root}, and none of the members it uses."
+LINE_NONE: Final = "Read {root}. It was searched for {what}, and none of them was read."
+SOUGHT: Final[Mapping[What, str]] = MappingProxyType({
+    "jcl": "its procedures, INCLUDE members and the members its DD statements name",
+    "load": "the members its statements name", "ieasys": "the members its parameters name", "rexx": "the execs it calls"})
+# Of a text in which no name was looked for.
+NOT_SOUGHT: Final[Mapping[What, str]] = MappingProxyType({
+    "skeleton": "It is an ISPF skeleton, from which JCL is made, so it was not searched for members it uses.",
+    "other": "It was not searched for members it uses: only JCL, LOADxx, IEASYSxx and REXX are."})
 SUMMARY: Final = "What {root} uses, and where each name stands"
 # After an error in the following: the one line of the reader, and of the prompts.
 UNFOLLOWED: Final = "Read {root}. The names in it were not followed, because of an error in this service."
@@ -228,6 +235,7 @@ class Followed:
     left_out: int = 0
     # By name, what the prompt that is meant holds of each text that was read; empty: not said.
     shown: Mapping[str, Shown] = field(default_factory=dict)
+    what: What = "jcl"  # the member asked for
 
     @property
     def root_read(self) -> bool:
@@ -255,7 +263,7 @@ class Followed:
             *(CHANGED.format(symbol=one.symbol, value=_shown(one.value), default=_shown(one.default), member=one.found_in, line=one.line)
               for one in self.changed),
             *(BY_RULE_TEXTS[reason].format(names=_some(names)) for reason, names in ruled.items() if names),
-            OWN_TEXT, *([STOPPED.format(why=STOPS[self.stop])] if self.stop != "finished" else []),
+            NOT_SOUGHT.get(self.what, OWN_TEXT), *([STOPPED.format(why=STOPS[self.stop])] if self.stop != "finished" else []),
         ])
 
     def statement(self) -> str:
@@ -269,7 +277,7 @@ class Followed:
         short = self.root.partition("(")[2].removesuffix(")") or self.root
         used = [one.name for one in self.of("read") if one.name != self.root]
         parts = [LINE.format(root=short, used=f"{len(used)} member{'' if len(used) == 1 else 's'}", how=self._how(used))
-                 if used else LINE_NONE.format(root=short)]
+                 if used else f"Read {short}. {NOT_SOUGHT[self.what]}" if self.what in NOT_SOUGHT else LINE_NONE.format(root=short, what=SOUGHT[self.what])]
         if self.stop == "error":
             parts = [UNFOLLOWED.format(root=short)]
         whole = self.shown.get(self.root)
@@ -485,6 +493,7 @@ class _Walk:
     closed: set[str] = field(default_factory=set)
     misses: dict[str, int] = field(default_factory=dict)
     looked_for: dict[str, set[str]] = field(default_factory=dict)  # by library
+    what: What = "jcl"  # the member asked for
 
     def enter(self, one: Entry) -> None:
         key = (one.name, one.state, one.detail)
@@ -659,7 +668,7 @@ class _Walk:
         return Followed(
             root, tuple(one.only(self.looked_for.get(one.target.partition("(")[0], ()))
                         if isinstance(one, ZosListing) and one.has_content else one for one in made),
-            tuple(self.entries.values()), tuple(dict.fromkeys(self.changed)), self.stop, self.refused, self.left_out)
+            tuple(self.entries.values()), tuple(dict.fromkeys(self.changed)), self.stop, self.refused, self.left_out, what=self.what)
 
     def run(self, root: str) -> _Asking[None]:
         library, _, member = root.partition("(")
@@ -688,6 +697,8 @@ class _Walk:
         member is read at once and gone through after this text is done."""
         body = _own_text(self.seen[one.target])
         what = one.what if one.what == "procedure" else what_is(one.target, body)
+        if len(one.path) == 1:
+            self.what = what
         scope = one.scope or Scope()
         scope.changed = self.changed
         reading = read(body, what, one.target, self.site, scope, one.libraries)
