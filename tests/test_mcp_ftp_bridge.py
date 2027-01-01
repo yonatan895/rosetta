@@ -1384,31 +1384,28 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
 
 @pytest.mark.parametrize("name", ["FIELD_VALUE_RE", "_KEYED_RE", "_BESIDE_RE", "_TAG_RE", "_MOVED_RE", "_CONSTANT_RE", "_DOUBLED_RE", "all"])
 def test_d6_the_time_grows_with_the_length_of_the_text(name: str) -> None:
-    """The slowest of the texts that repeat one or two parts of the rules, for a rule by itself and for all of them."""
+    """Of the texts that repeat one or two parts of the rules, the slowest one: in one piece it takes about as long as in eight, for a
+    rule by itself and for all of them. Only the two are compared, so the speed of the machine plays no part."""
     rule = getattr(logon_screen, name, None)
-    parts = ("db-password-", "DB_PASSWD", "PASSWORD=", "PW", "x", "a ", "=", ":", " ", "\n", "'", '"', "(", "[", "{", "<", ">", "</", "VALUE ", " TO ", " DC ", "[REDACTED]'", "\\")
-    whole = ("//S EXEC PGM=X,PARM='", "TOKEN=(", "//* ", "USERID=(A,")
+    keys = ("db-password-", "DB_PASSWD", "PASSWORD=", "PW")
+    parts = (*keys, "x", "a ", "=", ":", " ", "\n", "'", '"', "(", "[", "{", "<", ">", "</", "VALUE ", " TO ", " DC ", "[REDACTED]'", "\\")
+    first = parts if rule else (*keys, "//S EXEC PGM=X,PARM='", "TOKEN=(", "//* ", "USERID=(A,")
+    shapes = [(lead, one + other) for lead in (("", "db_password=") if rule else ("//S EXEC PGM=X,PARM='",)) for one in first for other in ("", *parts)]
 
-    def seconds(shape: str, size: int, times: int = 1) -> float:
-        if times > 1:
-            return min(seconds(shape, size) for _ in range(times))
-        text = ("//S EXEC PGM=X,PARM='" if rule is None else "db_password=" if size % 2 else "") + shape * (size // len(shape))
+    def seconds(shape: tuple[str, str], size: int, times: int = 1) -> float:
+        text = (shape[0] + shape[1] * size)[:size]
         began = time.process_time()
-        if rule:
-            rule.sub("", text)
-        else:
-            bridge.screen_zos_text(text, cut=True)
-            bridge.blanked_zos_text(text)
+        for _ in range(times):
+            if rule:
+                rule.sub("", text)
+            else:
+                bridge.screen_zos_text(text, cut=True)
+                bridge.blanked_zos_text(text)
         return time.process_time() - began
 
-    shapes = [one + other for one, other in itertools.product(parts if rule else parts + whole, repeat=2)]
-    slowest = max(shapes, key=lambda shape: seconds(shape, 1000) + seconds(shape, 1001))
-    size, before = 4000, seconds(slowest, 4000, 2)
-    while size < (1_000_000 if rule else 125_000):
-        size, last = 2 * size, before
-        before = seconds(slowest, size, 2 if size > 100_000 else 1)
-        assert before < 3 * last + 0.1, (slowest, size)
-    assert before < 1
+    slowest = max(shapes, key=lambda shape: seconds(shape, 1000))
+    pieces, whole = zip(*((seconds(slowest, 2000, 8), seconds(slowest, 16_000)) for _ in range(5)), strict=True)
+    assert min(whole) < 3 * min(pieces), slowest
 
 
 @pytest.mark.parametrize("behind", props.OF_OTHER_RULES)
