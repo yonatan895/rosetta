@@ -2477,7 +2477,7 @@ Before text leaves the bridge, control characters are removed and secrets become
 
 Hidden too are the values of fields and keys named for a password, in programs and in configuration texts. A word that only goes on a sentence is shown.
 
-Statements of JCL are never part of a value: what a rule takes of one is given back and screened by itself. [Steps and references](#step-map) are read from the text as it stands, and screened after that.
+Every rule sees the whole text, and hiding goes first: a value that runs over statements of JCL hides them too. [Steps and references](#step-map) are read from the text as it stands, where no statement is part of a value, and screened after that.
 
 Inside such a logon an unsure word is removed too, so a user id or a port may go with the secret. The list is closed. **Not recognised:** the sign-on commands of other subsystems and products, abbreviated keywords, a keyword split over two cards, a lone logon with nothing around it that shows one, a secret built by a program or a CLIST, and a site's own formats.
 

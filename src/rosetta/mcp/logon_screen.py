@@ -154,25 +154,39 @@ def is_assembler(text: str) -> bool:
     return sum(1 for _ in zip(range(3), _ASSEMBLER_RE.finditer(text), strict=False)) == 3
 
 
-# A field that is named for a password, and the value that a program gives it: VALUE of COBOL and INIT of PL/I, MOVE of a
-# literal, DC and MVC of assembler language. A name that ends like one of a length, a message or a switch is none.
+# A name that holds a word for a password is read once, from its start, and only when it has 128 characters or fewer: so the
+# time grows with the length of the text. A name that ends like one of a length, a message or a switch is none.
 PASSWORD_STEMS = r"PASS(?:W(?:OR|R)?D|PHRASE)|PASW(?:OR|R)?D|PSW(?:OR|R)?D"
 _STEM_RE = re.compile(rf"(?i){PASSWORD_STEMS}|(?<![A-Z0-9])PASS(?![A-Z0-9])|PWD?(?![A-Z0-9])|PASS[ \t]")
-_NO_FIELD = (
-    r"(?![\w$#@-]*(?:LEN|LENGTH|MSG|MESSAGE|PROMPT|LABEL|HEADER|TITLE|SWITCH|FLAG|IND|ERR|ERROR|COUNT|CNT|ATTR)(?![\w$#@-]))"
+_NAME_MAX = 128
+_NO_FIELD = "LEN|LENGTH|MSG|MESSAGE|PROMPT|LABEL|HEADER|TITLE|SWITCH|FLAG|IND|ERR|ERROR|COUNT|CNT|ATTR"
+_NO_KEY_NAME = (
+    rf"{_NO_FIELD}|POLIC(?:Y|IES)|EXPIR\w{{0,10}}|FILE|PATH|RULES?|REQUIRED|ENABLED|DAYS|DATE|INTERVAL|HISTORY|MIN|MAX|MINIMUM|MAXIMUM|TYPE|HINT|OPTIONS?|"
+    r"ATTEMPTS|RETRIES|RESET|CHANGED?"
 )
-_FIELD = rf"(?:{PASSWORD_STEMS}|(?<![A-Z0-9])(?:PASS|PWD|PW)(?![A-Z0-9])){_NO_FIELD}[\w$#@-]*"
+
+
+def _named(chars: str, but: str) -> str:
+    """A whole name of these characters that is named for a password and does not end with one of `but`."""
+    stem = rf"(?:{PASSWORD_STEMS}|(?<![A-Z0-9])(?:PASS|PWD|PW)(?![A-Z0-9]))(?!S(?!{chars}))"
+    upto = f"{chars}{{0,{_NAME_MAX}}}?"
+    return rf"(?<!{chars})(?={upto}{stem})(?!{upto}(?:{but})(?!{chars})){chars}{{1,{_NAME_MAX}}}+"
+
+
+# A field that is named for a password, and the value that a program gives it: VALUE of COBOL and INIT of PL/I, MOVE of a
+# literal, DC and MVC of assembler language. Between the field and its VALUE stands no other word for a password.
+_FIELD = _named(r"[\w$#@-]", _NO_FIELD)
 _LITERAL = r"(?:'(?:[^'\n]|'')*+'?|\"(?:[^\"\n]|\"\")*+\"?)"
-_LITERALS = rf"{_LITERAL}(?:(?:\n[^\n]{{6}}-[ \t]*|[\s,]+(?:THRU\s+|THROUGH\s+)?(?:ALL\s+)?[XNGZ]{{0,2}}){_LITERAL})*"
+_LITERALS = rf"{_LITERAL}(?:(?:\n[^\n]{{6}}-[ \t]*+|[\s,]++(?:THRU\s++|THROUGH\s++)?(?:ALL\s++)?[XNGZ]{{0,2}}){_LITERAL})*+"
 FIELD_VALUE_RE = re.compile(
-    rf"(?i)({_FIELD}\s(?:[^.,;'\"]|\.(?=\w)){{0,300}}?\b(?:VALUES?(?:\s+(?:IS|ARE))?|INIT(?:IAL)?\s*\()\s*(?:ALL\s+)?[XNGZ]{{0,2}})"
-    rf"(?:{_LITERALS}|\d{{3,31}})"
+    rf"(?i)({_FIELD}\s(?:[^.,;'\"PVI]|\.(?=\w)|P(?!ASS|ASW|SW|W)|(?<=\w)[VI]|[VI](?!ALUE|NIT)){{0,300}}+"
+    rf"(?:VALUES?(?:\s++(?:IS|ARE))?|INIT(?:IAL)?\s*+\()\s*+(?:ALL\s++)?[XNGZ]{{0,2}})(?:{_LITERALS}|\d{{3,31}})"
 )
 _NO_TARGET = r"(?!(?:ADD|CALL|DISPLAY|ELSE|END-\w+|EXEC|GO|IF|MOVE|PERFORM|READ|SET|STRING|TO|WRITE)\b)"
-_TO_FIELD = rf"\s+TO\s+(?:{_NO_TARGET}[\w$#@-]{{1,31}}(?:\s*\([^()\n]{{0,40}}\))?[\s,]+){{0,8}}?[\w$#@-]{{0,30}}?{_FIELD}"
+_TO_FIELD = rf"\s++TO\s++(?:{_NO_TARGET}[\w$#@-]{{1,31}}+(?:\s*+\([^()\n]{{0,40}}\))?[\s,]++){{0,8}}?{_FIELD}"
 _MOVED_RE = re.compile(rf"(?i)(?:(?<!')(?=')|(?<!\")(?=\")){_LITERAL}(?={_TO_FIELD})")
 _MOVED_CUT_RE = re.compile(rf"(?i)(\bMOVE\s+(?:ALL\s+)?[XNGZ]{{0,2}}){_LITERAL}(?=\s*(?:T|TO(?:\s[^.'\"]{{0,200}})?)?\Z)")
-_LABEL = rf"[\w$#@]{{0,60}}?(?:{PASSWORD_STEMS}|(?:(?<!BY)PASS|PWD?)(?=[ \t,(+])){_NO_FIELD}"
+_LABEL = rf"[\w$#@]{{0,60}}?(?:{PASSWORD_STEMS}|(?:(?<!BY)PASS|PWD?)(?=[ \t,(+]))(?![\w$#@]{{0,60}}?(?:{_NO_FIELD})(?![\w$#@]))"
 _CONSTANT_RE = re.compile(
     rf"(?im)(^{_LABEL}[\w$#@]*[ \t]+DC[ \t]+|\bMVC[ \t]+{_LABEL}[^\s=']{{0,60}},=)(?:[^\s'\"]*+'(?:[^'\n]|'')*+'?)+"
 )
@@ -212,9 +226,7 @@ _TO_ITS_QUOTE = r"(?:\"(?:\\[^\n]|[^\"\\\n])*+\"?)++|(?:'(?:\\[^\n]|[^'\\\n])*+'
 KEYED_VALUE = (
     r"(?:\\\"(?:\\{3}\"|(?!\\\")[^\n])*+(?:\\\")?|\\'(?:\\{3}'|(?!\\')[^\n])*+(?:\\')?"
     r"|\"\"(?=[^\s,;}\])])(?:\"{4}|(?!\"\")[^\n])*+(?:\"\")?"
-    rf"|{_TO_ITS_QUOTE}|\[(?:{_TO_ITS_QUOTE}|[^\]\"'{{]){{0,400}}+\]"
-    rf"|\[(?:{re.escape(REDACTED)}|[^\]{{]){{0,400}}+\]"
-    rf"|\[\s*+(?:(?:{_TO_ITS_QUOTE}|[^\s,\]\"'{{]++)[ \t]*+,\s*+)*+(?:{_TO_ITS_QUOTE}|[^\n\]\"'{{])*+"
+    rf"|{_TO_ITS_QUOTE}|\[(?:{_TO_ITS_QUOTE}|[^\]\"'{{]){{0,400}}+\]?"
     r"|(?:[^\s,;}\]]|[}\]](?![\s,;}\]]))++)"
 )
 
@@ -241,38 +253,56 @@ _COMPARED_RE = re.compile(r"(?i)(?:[=!]=|(?<!\w)(?:case|eq|in|is|when))[ \t]*['\
 BLOCK = r"(?:[|>][-+]?[ \t]*\n[ \t]+)?"
 # A key that is named for a password in a part of its name, as DB_PASSWORD or dbPassword are: with a sign, as a tag, or with its value in a
 # key "value" beside it or below it. Not one that is named for a rule about passwords.
-_KEY_NAME = (
-    rf"(?:{PASSWORD_STEMS}|(?<![A-Z0-9])(?:PASS|PWD|PW)(?![A-Z0-9])){_NO_FIELD}"
-    r"(?!S(?![\w$#@-])|[\w$#@.-]*(?:POLIC(?:Y|IES)|EXPIR\w*|FILE|PATH|RULES?|REQUIRED|ENABLED|DAYS|DATE|INTERVAL|HISTORY|MIN|MAX|MINIMUM|MAXIMUM|TYPE|HINT|OPTIONS?|"
-    r"ATTEMPTS|RETRIES|RESET|CHANGED?)(?![\w$#@.-]))[\w$#@.-]*"
-)
-_KEY_GAP = r"(?:[ \t]++|\n(?!\s*+(?:-[ \t]|['\"]?[\w.-]{1,40}+['\"]?[ \t]*[:=])))*+"
+_KEY_NAME = _named(r"[\w$#@.-]", _NO_KEY_NAME)
+_KEY_GAP = r"[ \t]*+(?:\n\s*+(?!-[ \t]|['\"]?[\w.-]{1,40}+['\"]?[ \t]{0,40}[:=]))?+"
 # PASS, PWD and PW alone are plain keys, with a rule of their own.
-_KEYED_RE = re.compile(rf"(?i)((?!(?<![\w$#@.-])(?:PASS|PWD|PW)(?![\w$#@.-])){_KEY_NAME}(?:{KEY_QUOTE})?{_KEY_GAP}[=:]{_KEY_GAP}{BLOCK})(?!{NO_VALUE}){NO_LITERAL}(?:\([^)\n]*+\)?|{KEYED_VALUE})")
-_PAIR = rf"(?:{KEY_QUOTE})?(?!VALUE\b)[\w.-]{{1,40}}+(?:{KEY_QUOTE})?\s*+[:=]\s*+(?:\"[^\"\n]*+\"|'[^'\n]*+'|[^\s,{{}}\"'<>]++)\s*+,?\s*+"
-_BESIDE_RE = re.compile(
-    rf"(?i)({_KEY_NAME}(?:{KEY_QUOTE})?\s*+[:=,]?(?:\s++|{TO_VALUE})*+\{{?\s*+(?:{_PAIR}){{0,3}}?(?:{KEY_QUOTE})?VALUE(?:{KEY_QUOTE})?\s*+[:=]\s*+){NO_LITERAL}{KEYED_VALUE}"
+_KEYED_RE = re.compile(
+    rf"(?i)((?!(?<![\w$#@.-])(?:PASS|PWD|PW)(?![\w$#@.-])){_KEY_NAME}(?:{KEY_QUOTE})?{_KEY_GAP}[=:]{_KEY_GAP}{BLOCK})(?!{NO_VALUE}){NO_LITERAL}"
+    rf"(?:\([^)\n]*+\)?|{KEYED_VALUE})"
 )
-_TAG = rf"{_KEY_NAME}(?:\s++(?:[\w.:-]{{1,40}}=[^<>\n]{{0,200}})?)?>\s*+(?:<!\[CDATA\[)?"
-_TAG_RE = re.compile(rf"(?i)({_TAG})(?:[^<\]]{{1,400}}(?=(?:\]\]>)?\s*</[\w.:-]{{0,60}}?(?:{PASSWORD_STEMS}|PWD|PW|PASS))|[^<\s\]]++\Z)")
-_TAG_CUT_RE = re.compile(rf"(?i)({_TAG})[^<\]]{{1,400}}(?=(?:\]\]?>?)?\s*(?:</?[\w.:-]{{0,60}})?\Z)")
+_PAIR = (
+    rf"(?:{KEY_QUOTE})?(?!VALUE\b)[\w.-]{{1,40}}+(?:{KEY_QUOTE})?\s*+[:=]\s*+"
+    r"(?:\"[^\"\n]{0,400}+\"|'[^'\n]{0,400}+'|[^\s,{}\"'<>]{1,80}+)\s*+,?\s*+"
+)
+_BESIDE_RE = re.compile(
+    rf"(?i)({_KEY_NAME}(?:{KEY_QUOTE})?\s*+[:=,]?(?:\s++|{TO_VALUE})*+\{{?\s*+(?:{_PAIR}){{0,3}}?(?:{KEY_QUOTE})?VALUE(?:{KEY_QUOTE})?\s*+[:=]\s*+)"
+    rf"{NO_LITERAL}{KEYED_VALUE}"
+)
+_TAG = rf"{_KEY_NAME}(?:\s++(?:[\w.:-]{{1,40}}+=[^<>\n]{{0,200}}+)?)?>\s*+(?:<!\[CDATA\[)?"
+_TAG_RE = re.compile(
+    rf"(?i)({_TAG})(?:[^<\]]{{1,200}}+(?=(?:\]\]>)?</[\w.:-]{{0,60}}?(?:{PASSWORD_STEMS}|PWD|PW|PASS))|[^<\s\]]{{1,200}}+\Z)")
+_TAG_CUT_RE = re.compile(rf"(?i)({_TAG})[^<\]]{{1,200}}+(?=(?:\]\]?>?)?(?:</?[\w.:-]{{0,60}})?\Z)")
 # What follows a quote that is doubled in a quoted value.
-_DOUBLED_RE = re.compile(rf"(?i)((?:{VALUE_WORDS})\s*+[=:]\s*+{re.escape(REDACTED)}')(?=[^\s,;)'])[^'\n]*+'++")
+_DOUBLED_RE = re.compile(rf"(?i)((?:{VALUE_WORDS})\s*+[=:]\s*+{re.escape(REDACTED)}(?:'|(?=[^'\n]{{0,80}}'')))(?=[^\s,;)'])[^'\n]*+'++")
+# A key alone on a card of comment, and its value alone on the next one.
+_COMMENTED_RE = re.compile(rf"(?im)^((?://\*|/\*|\*)[ \t]*(?:{PASSWORD_WORDS}|account)[ \t]*\n\s*+(?://\*|/\*|\*)[ \t]*)(?:{QUOTED}|[^\s*]\S*)(?=[ \t*/=+-]*$)")
 KEYS_OVER_LINES = (FIELD_VALUE_RE, _KEYED_RE, _BESIDE_RE, _TAG_RE)
+
+
+# No longer value is looked at for whether it is no secret: so what is left alone is read again a few times at most.
+SHORT = 200
 
 
 def opens_a_block(match: re.Match[str]) -> bool:
     """A comparison with the name of a key at the end of a line, as in `if key == "password":`: the next line is no value of it."""
-    return re.search(r":\s*\n\s*\Z", match[1]) is not None and _COMPARED_RE.search(_line_before(match.string, match.start())) is not None
+    key = match[1].rstrip()
+    if match.end() - match.end(1) > SHORT or re.search(r"['\"]|://", match.group()[len(match[1]):]):
+        return False
+    return key.endswith(":") and "\n" in match[1][len(key):] and _COMPARED_RE.search(_line_before(match.string, match.start())) is not None
 
 
 def redact_keys(text: str, *, cut: bool = False) -> str:
     """Redact the value of a key that only a part of its name tells: of a tag, in a key "value", and behind a sign."""
-    text = hide_values(_DOUBLED_RE, text)
+    for rule in (_DOUBLED_RE, _USER_SLASH_RE, _COMMENTED_RE):
+        text = hide_values(rule, text, statements=True)
     if _STEM_RE.search(text) is None:
         return text
+
+    def no_secret(match: re.Match[str]) -> bool:
+        return match.end() - match.end(1) <= SHORT and match.string.endswith(REDACTED, match.end(1), match.end()) or opens_a_block(match)
+
     for rule in (*([_TAG_CUT_RE] if cut else []), _TAG_RE, _BESIDE_RE, _KEYED_RE):
-        text = hide_values(rule, text, lambda match: match.group().endswith(REDACTED) or opens_a_block(match))
+        text = hide_values(rule, text, no_secret, statements=True)
     return text
 
 
@@ -318,10 +348,9 @@ _CURL_USER_RE = re.compile(
 _LDAP_PASSWORD_RE = re.compile(rf"(\s-w{_BLANK}{{0,40}})(?!\?){_CLI_VALUE}")
 _SSHPASS_RE = re.compile(rf"(\s-p{_BLANK}{{0,40}}){_CLI_VALUE}")
 
-# TSO: LOGON userid/password[/newpassword], each of them a phrase between quotes or a word.
-_PHRASE = r"(?<=/)(?:\"[^\"\n]*+\"|'[^'\n]*+')"
+# TSO: LOGON userid/password[/newpassword].
 _TSO_LOGON_RE = re.compile(
-    rf"(?i)\b(LOGON{_GAP}++[A-Z#$@][A-Z0-9#$@]{{0,7}}/)(?:{_PHRASE}|{JOIN}|[^\s/])*+(?:/(?:{_PHRASE}|{JOIN}|[^\s/])*+)?"
+    rf"(?i)\b(LOGON{_GAP}++[A-Z#$@][A-Z0-9#$@]{{0,7}}/)(?:{JOIN}|[^\s/])*+(?:/(?:{JOIN}|[^\s/])*+)?"
 )
 # A value that only names a variable or a template field, as scripts in a repository write it. In
 # single quotes a shell takes $NAME as it stands, so there it can be the secret itself.
@@ -339,69 +368,77 @@ def mask(match: re.Match[str], *, code: bool = False) -> str:
     return kept + _marks(value)
 
 
-# A card that opens a statement of JCL, up to its operands, or that is a comment or ends data. Nothing of a statement is a value:
-# the steps of a job are the same in the screened text.
+# A card that opens a statement of JCL, up to its operands.
 _CARD_RE = re.compile(
-    r"^(?:(?P<jcl>//(?!\*)[^\s=,'\"()/*]{0,26}[ \t]+(?:JOB|EXEC|DD|PROC|PEND|SET|IF|ELSE|ENDIF|INCLUDE|JCLLIB|OUTPUT|CNTL|ENDCNTL|XMIT|COMMAND|NOTIFY|"
-    r"SCHEDULE|EXPORT)(?!\S)[ \t]*+)|//\*|/\*|//[ \t]*$)", re.MULTILINE
+    r"^//(?!\*)[^\s=,'\"()/*]{0,26}[ \t]+(?:JOB|EXEC|DD|PROC|PEND|SET|IF|ELSE|ENDIF|INCLUDE|JCLLIB|OUTPUT|CNTL|ENDCNTL|XMIT|COMMAND|NOTIFY|SCHEDULE|EXPORT)"
+    r"(?!\S)[ \t]*+", re.MULTILINE
 )
 _OPERANDS_LINE_RE = re.compile(r"^//(?!\*)", re.MULTILINE)
 _DATA_RE = re.compile(r"\n(?!//)")
 _APOSTROPHE_RE = re.compile(r"(?<!')'(?!')(?=[),\s]|\Z)")
 _CLOSING_RE = re.compile(r"['\")]*(?:,\S*)?")
-# How far behind the line of a card a key of that line is looked for.
+# How far behind the line of a card that is looked at by itself a value of that line is read.
 _CARD_REACH = 600
 
 
-def _cards(text: str) -> list[re.Match[str]]:
-    cards = list(_CARD_RE.finditer(text)) if "//" in text else []
-    return cards if any(card["jcl"] for card in cards) else []  # else no JCL, where such a sign begins a comment
+class _Statements:
+    """The cards of a text that open a statement of JCL, and what stands among the operands of each."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self.cards = list(_CARD_RE.finditer(text)) if "//" in text else []
+        self.begins = [card.start() for card in self.cards]
+        self._quotes = [at for at, char in enumerate(text) if char == "'"] if self.cards else []
+        self._data = [line.start() for line in _DATA_RE.finditer(text)] if self.cards else []
+
+    def end(self, low: int, key: int, at: int, end: int) -> int:
+        """Where a value ends that stands among operands from `low` on: before the apostrophe or the bracket that was opened ahead of its key."""
+        text = self._text
+        if bisect.bisect_left(self._data, low) < bisect.bisect_left(self._data, key):
+            return end
+        if (bisect.bisect_left(self._quotes, key) - bisect.bisect_left(self._quotes, low)) % 2 == 0:
+            close = text.find(")", at, end)
+            return end if close < 0 or text[at] in "('\"" or "(" in text[at:close] else close
+        if text[at] == "'":
+            line = text.find("\n", at, end)
+            line = end if line < 0 else line
+            close = text.rfind("'", at + 1, line)
+            return line if close < 0 else close
+        closing = _APOSTROPHE_RE.search(text, at, end)
+        return closing.start() if closing else end
 
 
-def parts(text: str) -> Iterator[tuple[int, int]]:
-    """The pieces of a text between those cards."""
-    low = 0
-    for card in _cards(text):
-        yield low, card.start()
-        low = card.end()
-    yield low, len(text)
+# The values that a rule finds from one place on whose keys begin before a second one, read up to a third one: the start of the key,
+# and both ends of the value.
+_Values = Callable[[int, int, int], Iterator[tuple[int, int, int]]]
 
 
-def _end_in_jcl(text: str, low: int, key: int, at: int, end: int) -> int:
-    """Where a value ends that stands among operands from `low` on: before the apostrophe or the bracket that was opened ahead of its key."""
-    before = text[low:key]
-    if _DATA_RE.search(before):
-        return end
-    if before.count("'") % 2 == 0:
-        close = text.find(")", at, end)
-        return end if close < 0 or text[at] in "('\"" or "(" in text[at:close] else close
-    if text[at] == "'":
-        line = text.find("\n", at, end)
-        line = end if line < 0 else line
-        close = text.rfind("'", at + 1, line)
-        return line if close < 0 else close
-    closing = _APOSTROPHE_RE.search(text, at, end)
-    return closing.start() if closing else end
+def _redacted(text: str, spans: list[tuple[int, int]], *, cards: bool = False) -> str:
+    """Each of these parts redacted line by line; parts that touch are one."""
+    out: list[str] = []
+    done = 0
+    for low, high in sorted(spans):
+        if high <= done:
+            continue
+        value = _marks(text[max(low, done) : high], cards=cards)
+        out += [text[done:low], value] if low >= done else [value.removeprefix(REDACTED)]
+        done = high
+    return "".join(out) + text[done:]
 
 
-# The values that a rule finds from one place on whose keys begin before another: the start of the key, and both ends of the value.
-_Values = Callable[[int, int], Iterator[tuple[int, int, int]]]
-
-
-def _hide(text: str, values: _Values, *, operands: bool = True) -> str:
-    """The values redacted line by line. What a value takes of a statement of JCL is given back, and looked at by itself: the cards in it,
-    and, with `operands`, the rest of the operands that its key stands among."""
-    cards = _cards(text)
-    begins = [card.start() for card in cards]
+def _around_statements(text: str, values: _Values, *, operands: bool) -> list[tuple[int, int]]:
+    """The parts that a rule hides, without what its values take of statements of JCL: each of these is looked at by itself, and, with
+    `operands`, so are the rest of the operands that a key stands among."""
+    jcl = _Statements(text)
     spans: list[tuple[int, int]] = []
-    todo, seen = [(0, len(text))], {0}
+    todo, seen = [(0, len(text), len(text))], {0}
     while todo:
         for key, at, end in values(*todo.pop()):
-            before = bisect.bisect_right(begins, key)
-            card = cards[before - 1] if before else None
-            own = _end_in_jcl(text, card.end(), key, at, end) if operands and card and card["jcl"] else end
-            back = [card.start() for card in cards[bisect.bisect_left(begins, at) : bisect.bisect_left(begins, own)] if card["jcl"]]
-            low = max(at, card.end()) if card and card["jcl"] else at
+            before = bisect.bisect_right(jcl.begins, key)
+            card = jcl.cards[before - 1] if before else None
+            own = jcl.end(card.end(), key, at, end) if operands and card else end
+            back = jcl.begins[bisect.bisect_left(jcl.begins, at) : bisect.bisect_left(jcl.begins, own)]
+            low = max(at, card.end()) if card else at
             if own < end:
                 back += [own, *(line.start() for line in _OPERANDS_LINE_RE.finditer(text, own + 1, end))]
             for start in back:
@@ -414,37 +451,35 @@ def _hide(text: str, values: _Values, *, operands: bool = True) -> str:
                 low = max(low, stop)
                 if start not in seen:
                     seen.add(start)
-                    todo.append((start, stop))
+                    todo.append((start, stop, min(stop + _CARD_REACH, len(text))))
             if low < end:
                 spans.append((low, end))
-    out: list[str] = []
-    done = 0
-    for low, high in sorted(spans):
-        if high <= done:
-            continue
-        value = _marks(text[max(low, done) : high])
-        out += [text[done:low], value] if low >= done else [value.removeprefix(REDACTED)]
-        done = high
-    return "".join(out) + text[done:]
+    return spans
+
+
+def _hide(text: str, values: _Values, *, statements: bool, operands: bool = True) -> str:
+    if statements:
+        return _redacted(text, _around_statements(text, values, operands=operands), cards=True)
+    return _redacted(text, [(at, end) for _, at, end in values(0, len(text), len(text))])
 
 
 def hide_values(
-    rule: re.Pattern[str], text: str, keep: Callable[[re.Match[str]], bool] = lambda match: False, *, code: bool = False
+    rule: re.Pattern[str], text: str, keep: Callable[[re.Match[str]], bool] = lambda match: False, *, code: bool = False, statements: bool = False
 ) -> str:
-    """The value of each match of `rule` redacted as `mask` does, but of those that `keep` names."""
-    def values(pos: int, limit: int) -> Iterator[tuple[int, int, int]]:
-        while (found := rule.search(text, pos, limit + _CARD_REACH)) and found.start() < limit:
-            match = rule.match(text, found.start()) or found
+    """The value of each match of `rule` redacted as `mask` does, but of those that `keep` names. With `statements`, nothing of a
+    statement of JCL is part of a value: so the steps of a job stay what they are."""
+    def values(pos: int, limit: int, far: int) -> Iterator[tuple[int, int, int]]:
+        while (match := rule.search(text, pos, far)) and match.start() < limit:
             at = match.start() + sum(len(group) for group in match.groups() if group)
             pos = max(match.end(), match.start() + 1)
-            if at == match.end() or mask(match, code=code) == match.group():
+            if at == match.end() or (code and mask(match, code=code) == match.group()):
                 continue
             if keep(match):
                 pos = max(at, match.start() + 1)
                 continue
             yield match.start(), at, match.end()
 
-    return text if rule.search(text) is None else _hide(text, values)
+    return text if rule.search(text) is None else _hide(text, values, statements=statements)
 
 
 _GOES_ON_RE = re.compile(rf"[-+]{CARD_END}")
@@ -504,10 +539,11 @@ def _value_end(text: str, opened: re.Match[str], limit: int, *, code: bool = Fal
     return pos
 
 
-def _marks(value: str) -> str:
-    """One mark for each line of a value, behind the blanks or the // the line starts with."""
+def _marks(value: str, *, cards: bool = False) -> str:
+    """One mark for each line of a value, behind the blanks or the // the line starts with, and with `cards` behind the sign of a
+    comment or of the end of data."""
     _, *others = value.split("\n")
-    kept = [re.match(r"(?://\*?|/\*)?[ \t]*", line) for line in others]
+    kept = [re.match(r"(?://\*?|/\*)?[ \t]*" if cards else r"(?://)?[ \t]*", line) for line in others]
     return "\n".join(
         [REDACTED, *(k.group() + REDACTED if k and k.end() < len(line) else line
                      for k, line in zip(kept, others, strict=True))]
@@ -563,7 +599,7 @@ _IN_DATA_SET_RE = re.compile(r"\bDSN(?:AME)?='?[\w$#@&.-]*\.\Z")
 
 
 def redact_operands(
-    text: str, *, leading: bool = False, cut: bool = False, code: bool = False
+    text: str, *, leading: bool = False, cut: bool = False, code: bool = False, statements: bool = False
 ) -> str:
     """Redact the password operands of z/OS commands and JCL, up to the closing bracket and over
     continued cards. The caller's key=value rules come after it, since they take a list for one
@@ -578,9 +614,9 @@ def redact_operands(
     text = text[first:]
     steps = _COMMAND_STEP_RE if code else _OPERAND_OPEN_RE
 
-    def values(pos: int, limit: int) -> Iterator[tuple[int, int, int]]:
+    def values(pos: int, limit: int, far: int) -> Iterator[tuple[int, int, int]]:
         in_command = False
-        while (step := steps.search(text, pos, limit + _CARD_REACH)) and step.start() < limit:
+        while (step := steps.search(text, pos, far)) and step.start() < limit:
             pos = step.end()
             if code and not step["word"]:
                 if step["command"] or step["end"]:
@@ -589,12 +625,12 @@ def redact_operands(
             if _IN_DATA_SET_RE.search(_line_before(text, step.start())):
                 continue
             if not code or _holds_a_literal(text, step, in_command=in_command, cut=cut):
-                end = _value_end(text, step, len(text), code=code)
-                if code or not _NO_OPERAND_RE.fullmatch(text, pos, end):
+                end = _value_end(text, step, far, code=code)
+                if code or end - pos > SHORT or not _NO_OPERAND_RE.fullmatch(text, pos, end):
                     yield step.start(), pos, end
                     pos = end
 
-    return opening + _hide(text, values, operands=False)
+    return opening + _hide(text, values, statements=statements, operands=False)
 
 
 def _holds_a_literal(text: str, step: re.Match[str], *, in_command: bool, cut: bool) -> bool:
@@ -642,7 +678,11 @@ OVER_LINES = (_OPERAND_OPEN_RE, _NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _QU
 
 
 def hidden_to(rule: re.Pattern[str], text: str, at: int) -> int:
-    """Where what `rule` hides from `at` on ends, or 0 when it hides nothing there."""
+    """Where what `rule` hides from `at` on ends, or 0 when it hides nothing there. A name is read from its start."""
+    if rule in KEYS_OVER_LINES:
+        low = max(0, at - _NAME_MAX)
+        while at > low and (text[at - 1].isalnum() or text[at - 1] in ("_$#@-" if rule is FIELD_VALUE_RE else "_$#@-.")):
+            at -= 1
     match = rule.match(text, at)
     if match and rule is _OPERAND_OPEN_RE:
         return _value_end(text, match, len(text))
@@ -822,15 +862,19 @@ class _Block:
             self._lines[index] = _keep_words(line, keep)
 
 
-def _screen_netrc(lines: list[str], *, leading: bool, code: bool) -> None:
+def names_a_card(text: str, key: int, at: int) -> bool:
+    """Whether a word at `at` is no password behind the one at `key`, but the name or the operation of a statement of JCL."""
+    line = text.rfind("\n", max(0, at - SHORT), at) + 1
+    card = _CARD_RE.match(text, line)
+    return card is not None and at < card.end() and (at == line or key == line + 2)
+
+
+def _screen_netrc(lines: list[str], *, leading: bool, code: bool, statements: bool) -> None:
     """NETRC entries: the word after password or account, on the same line or the next."""
     inside, pending = leading, False
     for index, line in enumerate(lines):
         head = line.split(None, 3)[:3]
-        if not head:
-            continue
-        if _CARD_RE.match(line):
-            inside = pending = False
+        if not head or (statements and line.startswith("//") and not line.startswith("//*")):
             continue
         first = head[0].lower()
         if inside and code and index == 0 and len(head) > 2 and first != "login":
@@ -923,7 +967,7 @@ def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool, code: bool)
 
 
 def redact_logons(
-    text: str, *, leading: bool = False, cut: bool = False, code: bool = False
+    text: str, *, leading: bool = False, cut: bool = False, code: bool = False, statements: bool = False
 ) -> str:
     """Redact the positional logon secrets in normalized z/OS text (line ends ``\n``).
 
@@ -934,10 +978,10 @@ def redact_logons(
     input: a block no JCL names needs a transfer subcommand, and a variable is no secret."""
     lines = text.split("\n")
     _screen_ftp_input(lines, leading=leading, cut=cut, code=code)
-    _screen_netrc(lines, leading=leading, code=code)
+    _screen_netrc(lines, leading=leading, code=code, statements=statements)
     text = _COMMAND_RE.sub(partial(_redact_command, code=code), "\n".join(lines))
-    for pattern in (_NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _USER_SLASH_RE, _QUOTE_PASS_RE, _URL_USER_RE):
-        text = hide_values(pattern, text, code=code)
+    for pattern in (_NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _QUOTE_PASS_RE, _URL_USER_RE):
+        text = hide_values(pattern, text, code=code, statements=statements)
     if cut and not code:
         text = _URL_USER_CUT_RE.sub(mask, text)
 
@@ -947,4 +991,4 @@ def redact_logons(
         statement = _STATEMENT_END_RE.split(before)[-1]
         return not (_CONNECT_RE.search(statement) or (leading and match.start() < _CONNECT_REACH and statement == before))
 
-    return hide_values(_USER_USING_RE, text, no_connect, code=code)
+    return hide_values(_USER_USING_RE, text, no_connect, code=code, statements=statements)

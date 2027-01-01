@@ -290,6 +290,7 @@ _PEM_PRIVATE_KEY_RE = re.compile(
 # to the text end; an END without its BEGIN redacts from the text start.
 _PEM_OPEN_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*\Z")
 _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
+PRIVATE_KEY_RULES = (_PEM_PRIVATE_KEY_RE, _PEM_OPEN_BEGIN_RE, _PEM_OPEN_END_RE)
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
@@ -299,7 +300,6 @@ _KV_SECRET_RE = re.compile(rf"(?i)\b({VALUE_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{
 _QUOTED_KEY_RE = re.compile(
     rf"(?i)\b((?:{VALUE_WORDS}){logon_screen.KEY_QUOTE}{_GAP}*[=:]{_GAP}*){logon_screen.NO_LITERAL}{logon_screen.KEYED_VALUE}"
 )
-_CUT_LIST_RE = re.compile(rf"(?i)\b((?:{VALUE_WORDS}){logon_screen.KEY_QUOTE}{_GAP}*[=:]{_GAP}*)\[[^{{]{{0,400}}\Z")
 _SPACE_PASSWORD_RE = re.compile(
     rf"(?i)\b(password|passwd|passphrase)(\s*+{NEXT_WORD}(?!\s*[^\s,;]+,)\s*+|\s++)"
     r"(?!(?:is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|"
@@ -310,21 +310,29 @@ _AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)({TO_TOKEN})(?=[A-Za-z0-9._~
 # What one of these three rules finds and is no secret as a whole: the rule stays as it is, and leaves that alone.
 _PLAIN_RE = re.compile(r"(?:[^\W\d]+(?!\w)|\d{1,4}(?!\w)|\W)*")
 _ON_NEXT_LINE_RE = re.compile(
-    rf"(?i)['\"]|\S++[ \t]*+(?:\d{{8}}[ \t]*+)?(?:\n|\Z)|(?!(?<=\n){logon_screen.LABELLED})(?=\S*[A-Z])(?=\S*\d)\S{{4}}")
+    r"(?i)['\"]|\(\[REDACTED\]|\S++[ \t]*+(?:\d{8}[ \t]*+)?(?:\n|\Z)|(?=\S*[A-Z])(?=\S*\d)\S{4}")
+_LABELLED_RE = re.compile(rf"(?i)(?<=\n){logon_screen.LABELLED}")
 _BASIC_WORD_RE = re.compile(r"(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,15})(?:[-/.]+[a-z]{0,15})*")
 _TOKEN_OPERAND_RE = re.compile(r"TOKEN=[A-Z@#$]{1,8}")
 
 
 def _no_secret(match: re.Match[str], *, assembler: bool) -> bool:
     text, at, end = match.string, match.end(match.lastindex or 0), match.end()
+    if end - at > logon_screen.SHORT:
+        return False
     if match.re is _AUTH_SCHEME_RE:
         return match[1].lower() == "basic" and _BASIC_WORD_RE.fullmatch(text, at, end) is not None
     if match.re is _KV_SECRET_RE:
         # In a program of assembler language an operand that names a field.
         return assembler and _TOKEN_OPERAND_RE.fullmatch(match.group()) is not None or (
             logon_screen.NO_VALUE_RE.match(text, at) is not None and _PLAIN_RE.fullmatch(text, at, end) is not None)
-    if match[2].isspace() and "\n" in match[2] and _ON_NEXT_LINE_RE.match(text, at) is None:
-        return "\n" not in text[at:end]  # a password stands alone there, is quoted, or has digits and is no label of an assembler statement
+    if logon_screen.names_a_card(text, match.start(), at):
+        return True
+    if match[2].isspace() and "\n" in match[2]:
+        # A password stands alone there, is quoted, or has digits and is no label of a statement in or below a remark of assembler language.
+        remark = assembler or text.startswith("*", text.rfind("\n", max(0, match.start() - 80), match.start()) + 1)
+        if _ON_NEXT_LINE_RE.match(text, at) is None or (remark and _LABELLED_RE.match(text, at)):
+            return "\n" not in text[at:end]
     found = logon_screen.NO_PASSWORD_RE.match(text, at)
     return found is not None and (found.end() == end or _PLAIN_RE.fullmatch(text, at, end) is not None)
 
@@ -1077,10 +1085,11 @@ def marked(text: str) -> str:
 
 
 def blanked_zos_text(text: str, *, cut: bool = False) -> str:
-    """For a reader of statements: what `screen_zos_text` hides is hidden here too, but each character of it in its place, and the
-    apostrophes, brackets, commas and blanks among them stay. So the statements are those of the text as it stands."""
-    lines = _without_keys(_normalize_zos_text(text))
-    shown = _redact_zos_text(lines, cut=cut)
+    """For a reader of statements: the same rules hide their values here too, but each character in its place, and the apostrophes,
+    brackets, commas and blanks among them stay. Of a value over statements of JCL, each of these is screened by itself. So the
+    statements are those of the text as it stands."""
+    lines = _normalize_zos_text(text)
+    shown = _redact_zos_text(lines, cut=cut, statements=True)
     if shown.count("\n") != lines.count("\n"):
         return shown
     return "\n".join(map(_blanked, lines.split("\n"), shown.split("\n"), strict=True))
@@ -1123,33 +1132,21 @@ def _normalize_zos_text(text: str) -> str:
     )
 
 
-def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) -> str:
+def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False, statements: bool = False) -> str:
     """The `screen_zos_text` redactions over already-normalized text; `leading` and `cut` say
-    that the file goes on before the text's start or after its end."""
+    that the file goes on before the text's start or after its end, `statements` that no statement of JCL is part of a value."""
     cleaned = marked(cleaned) if _HIDDEN in cleaned else cleaned
-    cleaned = redact_operands(_without_keys(cleaned), leading=leading, cut=cut)
+    for rule in PRIVATE_KEY_RULES:
+        cleaned = hide_values(rule, cleaned, statements=True) if statements else rule.sub(logon_screen.REDACTED, cleaned)
+    cleaned = redact_operands(cleaned, leading=leading, cut=cut, statements=statements)
     assembler = is_assembler(cleaned)
     for rule in (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE):
-        cleaned = hide_values(rule, cleaned, functools.partial(_no_secret, assembler=assembler))
-    cleaned = redact_logons(cleaned, leading=leading, cut=cut)
-    # These last, so that they take no word away that another rule needs: they can only hide more.
-    cleaned = hide_values(_CUT_LIST_RE, cleaned) if cut else cleaned
-    cleaned = hide_values(_QUOTED_KEY_RE, cleaned, logon_screen.opens_a_block)
+        cleaned = hide_values(rule, cleaned, functools.partial(_no_secret, assembler=assembler), statements=statements)
+    cleaned = redact_logons(cleaned, leading=leading, cut=cut, statements=statements)
+    cleaned = hide_values(_QUOTED_KEY_RE, cleaned, logon_screen.opens_a_block, statements=statements)
+    # Each rule above sees the whole text. Those of names come last, so that they take no word away that another rule needs, and they
+    # give back what they take of a statement of JCL: they can only hide more.
     return redact_keys(redact_fields(cleaned, cut=cut), cut=cut)
-
-
-def _without_keys(text: str, hide: Callable[[re.Match[str]], str] = lambda match: logon_screen.REDACTED) -> str:
-    """Private keys redacted, each within its piece between two statements of JCL."""
-    if "PRIVATE KEY-----" not in text:
-        return text
-    out, done = list[str](), 0
-    for low, high in logon_screen.parts(text):
-        piece = text[low:high]
-        for rule in (_PEM_PRIVATE_KEY_RE, _PEM_OPEN_BEGIN_RE, _PEM_OPEN_END_RE):
-            piece = rule.sub(hide, piece)
-        out += [text[done:low], piece]
-        done = high
-    return "".join(out)
 
 
 def frame_untrusted_observation(

@@ -40,6 +40,7 @@ from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import (
     bridge,
     ftp_backend,
+    logon_screen,
     name_forms,
     program_text,
     refused_names,
@@ -1366,8 +1367,10 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
     # Keys that are named for a password in a part of their name, tags, and a value beside its key or below it.
     ("DB_PASSWORD=QXJZ1\nuser: bob", "DB_PASSWORD=~\nuser: bob"), ('{"dbPassword":"QXJZ1","x":1}', '{"dbPassword":~,"x":1}'), ("<db.password>QXJZ1</db.password>", "<db.password>~</db.password>"),
     ("db_password:\n  QXJZ1\nuser: bob", "db_password:\n  ~\nuser: bob"), ('{"password": {"type": "x", "value": "QXJZ1"}}', '{"password": {"type": "x", "value": ~}}'),
-    # The value ends with its line, and the lines behind it stand.
-    ("'token': [ QXJZ1\n COUNT\nend", "'token': ~\n COUNT\nend")])
+    # What goes on over several cards of comment, or has another card in it.
+    *((f"//J JOB 1\n{sign}-----BEGIN PRIVATE KEY-----\n{card}{sign}QXJZ1\n{sign}-----END PRIVATE KEY-----\n//D DD *", f"//J JOB 1\n{sign}~\n//D DD *")
+      for sign in ("//* ", "/* ", "") for card in ("", "//* A\n", "//X DD *\n")),
+    ("//J JOB 1\n//* machine h login BOB\n//* password\n//* QXJZ1\n//D DD *", "//J JOB 1\n//* machine h login BOB\n//* password\n//* ~\n//D DD *")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
     assert shown == [line.rstrip("0123456789 ") for line in expected.replace("~", "[REDACTED]").split("\n")]
@@ -1377,6 +1380,35 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
     stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode("ascii")
     for start in range(len(stream)):  # and so may the start of a tail
         assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
+
+
+@pytest.mark.parametrize("name", ["FIELD_VALUE_RE", "_KEYED_RE", "_BESIDE_RE", "_TAG_RE", "_MOVED_RE", "_CONSTANT_RE", "_DOUBLED_RE", "all"])
+def test_d6_the_time_grows_with_the_length_of_the_text(name: str) -> None:
+    """The slowest of the texts that repeat one or two parts of the rules, for a rule by itself and for all of them."""
+    rule = getattr(logon_screen, name, None)
+    parts = ("db-password-", "DB_PASSWD", "PASSWORD=", "PW", "x", "a ", "=", ":", " ", "\n", "'", '"', "(", "[", "{", "<", ">", "</", "VALUE ", " TO ", " DC ", "[REDACTED]'", "\\")
+    whole = ("//S EXEC PGM=X,PARM='", "TOKEN=(", "//* ", "USERID=(A,")
+
+    def seconds(shape: str, size: int, times: int = 1) -> float:
+        if times > 1:
+            return min(seconds(shape, size) for _ in range(times))
+        text = ("//S EXEC PGM=X,PARM='" if rule is None else "db_password=" if size % 2 else "") + shape * (size // len(shape))
+        began = time.process_time()
+        if rule:
+            rule.sub("", text)
+        else:
+            bridge.screen_zos_text(text, cut=True)
+            bridge.blanked_zos_text(text)
+        return time.process_time() - began
+
+    shapes = [one + other for one, other in itertools.product(parts if rule else parts + whole, repeat=2)]
+    slowest = max(shapes, key=lambda shape: seconds(shape, 1000) + seconds(shape, 1001))
+    size, before = 4000, seconds(slowest, 4000, 2)
+    while size < (1_000_000 if rule else 125_000):
+        size, last = 2 * size, before
+        before = seconds(slowest, size, 2 if size > 100_000 else 1)
+        assert before < 3 * last + 0.1, (slowest, size)
+    assert before < 1
 
 
 @pytest.mark.parametrize("behind", props.OF_OTHER_RULES)
