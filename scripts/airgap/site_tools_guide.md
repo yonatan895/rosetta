@@ -132,7 +132,7 @@ This is where tools go wrong. **Each read** has beside its fields:
 
 ## 5. The reads
 
-`?`: may be left out. Every read is called by name: `reads.dataset_read(dataset="A.B.C")`. "or None": the value may be missing, so test it before you compare.
+`?`: may be left out. Every read is called by name: `reads.dataset_read(dataset="A.B.C")`. "or None": the value may be missing, so test it before you compare. The first six take any name of 1 to 64 characters: for one that cannot be, such as `A..B`, `ok` is `False` and `why` is `refused`. In the others a wrong form is an error of your code.
 
 <<dataset_read>>
   For something small, such as a member. Of a long data set only the beginning, not whole.
@@ -141,12 +141,12 @@ This is where tools go wrong. **Each read** has beside its fields:
   the others stand within 3 lines of it. With `find` at most 200 rows. With `from_line` alone it gives all lines from there, some thousand in one read.
   While it is not whole, go on with `from_line=read.last + 1`. A line of more than 1,000 characters comes cut, with a mark in it, and no later part has the rest: Rosetta then says beside your text that a part is missing.
 <<dataset_list>>
-  `%` in a pattern is one character, `*` part of a qualifier, `**` any number of them. Generations of a group: `A.B.G%%%%V%%`; the last row is the newest.
-  `kind` is library, sequential or "". There is no date. With no row it is not ok.
+  `%` in a pattern is one character, `*` part of a qualifier, `**` any number of them, and so is `*` alone at the end. Generations of a group: `A.B.G%%%%V%%`; the last row is the newest.
+  `kind` is library, sequential or ""; **other words may come,** so your code must expect one. There is no date. With no row it is not ok.
 <<member_list>>
   Newest first. `changed` is `YYYY/MM/DD HH:MM`, or "" when nobody knows. For the text of a member read `LIBRARY(MEMBER)` with `dataset_read`.
 <<job_status>>
-  Give `job_id` alone, or `job_name`. `status` is INPUT, HELD, ACTIVE, OUTPUT or UNKNOWN. `completion` is as `RC=0004` or `ABEND=0C7`, or "" for none.
+  Give `job_id` alone, or `job_name`. `status` is INPUT, HELD, ACTIVE, OUTPUT or UNKNOWN; **other words may come,** so your code must expect one. `completion` is as `RC=0004` or `ABEND=0C7`, or "" for none.
   **No date and no order:** nothing here says which run was the last. For "last" ask Splunk.
 <<jes_spool_read>>
   `ddname` is JESMSGLG or JESYSMSG, no other. Of a long log the first and the last lines; `gap` is how many lines stand before the hole.
@@ -210,7 +210,7 @@ is not tested. Write at least these, for the same arguments:
 
 - **question:** in one case, the words of a user, with each value that the arguments need. With it the operators test whether the chat's model chooses the tool.
 - `arguments` of a read are just those that the code sends. Each read that the code asks for stands in the case, each once. **`gives` has every field of part 5,** also those that
-  the code does not use, such as `last` and `code_page`. `now: 2026-01-28T09:30:00` sets `reads.now`. `recorded` comes from `try`: leave it there, and never write it by hand. At most 20 cases, 1 MB.
+  the code does not use, such as `last` and `code_page`. `now: 2026-01-28T09:30:00` sets `reads.now`; without it, it is 2026-01-01T00:00:00. `recorded` comes from `try`: leave it there, and never write it by hand. At most 20 cases, 1 MB.
 
 ## 7. When something is refused
 

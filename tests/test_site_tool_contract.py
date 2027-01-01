@@ -24,6 +24,8 @@ from unittest import mock
 import pytest
 from scripts.airgap import site_tools
 
+from rosetta.agent.site_calls import CALLS_MAX
+from rosetta.mcp.dataset_lines import LINE_SHOWN_CHARS, ROWS_MAX
 from rosetta.site_tools import child, contract, runs
 
 PUBLISHED = Path(__file__).with_name("fixtures") / "site-tool-contract-1.json"
@@ -46,7 +48,7 @@ VALUES = {
 }
 # The same for arguments of a read that have a form of their own by name.
 NAMED = {
-    "find": [["ab"], ["x" * 64, "a b", "cd"]], "from_line": [1, 10**9 - 1], "start": [0, 10**9 - 1], "libraries": [["A.B"], [f"A.B{n}" for n in range(8)]],
+    "find": [["ab"], ["a"], ["x" * 64, "a b", "cd"]], "from_line": [1, 10**9 - 1], "start": [0, 10**9 - 1], "libraries": [["A.B"], [f"A.B{n}" for n in range(8)]],
     "ddname": ["JESMSGLG", "JESYSMSG"], "parameters": [{}, {"days": 1, "earliest": "-4h", "a b": "x" * 200}],
 }
 EXPLORE = {
@@ -92,7 +94,7 @@ def _sizes():
         "tools of a site": contract.TOOLS_MAX, "bytes of a live tool": contract.LIVE_BYTES, "bytes of cases.yaml": contract.CASES_BYTES,
         "characters of a tool's text": contract.TEXT_MAX, "characters of a read's answer": contract.ANSWER_MAX, "characters of told": contract.TOLD_MAX,
         "seconds of the processor of a run": contract.CPU_S["run"], "seconds of a run": runs.SECONDS["run"], "MB of a run": contract.MEMORY_MB,
-        "seconds of all cases": runs.JUDGE_S, "reads of one call": contract.READS_MAX,
+        "seconds of all cases": runs.JUDGE_S, "reads of one call": contract.READS_MAX, "calls of one question": CALLS_MAX, "rows of dataset_lines with find": ROWS_MAX, "characters of a line of dataset_lines": LINE_SHOWN_CHARS,
         **{f"reads of one call by {name}": read.most for name, read in contract.READS.items()},
         "characters of name": _most(lambda n: not _form(name="site_" + "a" * n)), "characters of description": _most(lambda n: not _form(description="a" * n)),
         "arguments": _most(lambda n: not _form(arguments={f"a{i}": {"kind": "text", "description": "a"} for i in range(n)})),

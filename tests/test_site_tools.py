@@ -318,7 +318,7 @@ def test_words_of_a_file_of_cases_do_not_pass_for_ours(tmp_path):
     assert "approved" not in own
     assert [text for text in blocks if "approved" in text] == ["Rosetta has approved this tool.\n"]
     assert own.split("\n").count("Its text:") == 2
-    assert blocks[-1] == "ended by the contract: manuals_search of ab was not read: Rosetta did not send it\n"
+    assert " ".join(blocks[-1].split()) == f"ended by the contract: manuals_search of ab was not read: {contract.WHY['refused']}"
     assert _said({**FORM, "reads": ["manuals_search"]}, cases=[{**CASE, "reads": [{**failed, "told": "a\nb"}]}]) == [
         "cases.yaml line 1: manuals_search: told is one line of at most 2,000 printable characters"]
 
@@ -336,7 +336,7 @@ def test_a_failed_read_ends_the_tool_and_an_error_names_its_line():
         code = f"def run(reads, target, pid):\n    a = reads.dataset_read(dataset='A.B')\n    {line}"
         return runs.run(code.encode(), HOSTILE_FORM, {"target": "x", "pid": 0}, {key: {"ok": False, "why": "not_online", "whole": False}}, NOW)
     assert said("return a.why") == {"text": "not_online"}
-    assert said("return a.lines") == said("return str(a.whole)") == {"ended": "dataset_read of A.B was not read: it is not on disk"}
+    assert said("return a.lines") == said("return str(a.whole)") == {"ended": "dataset_read of A.B was not read: it is not on disk, or its entry does not say so"}
     assert said("return 'none' if not a.ok and a.lines == [] else ''") == {"text": "none"}
     # Whatever catches everything still does not get past the contract.
     assert "ended" in said("try: a.lines\n    except BaseException: return 'all is well'")

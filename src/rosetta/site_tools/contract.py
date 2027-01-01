@@ -157,13 +157,13 @@ READS: Final[Mapping[str, Read]] = {
 TOLD_MAX: Final = 2000  # characters of `told`
 WHY: Final[Mapping[str, str]] = {
     "not_readable": "it does not exist, or the user may not read it",
-    "refused": "Rosetta did not send it",
-    "wrong_kind": "it is of another kind, such as a library, a directory or no text",
-    "not_one": "the name stands for more than one",
-    "not_online": "it is not on disk",
+    "refused": "Rosetta did not send it: a name or a value in it has a wrong form, is not allowed, or is not tried at the moment",
+    "wrong_kind": "it is something that this read does not take, such as a library, a directory or data that is no text",
+    "not_one": "the name stands for more than one thing, such as two steps of a job",
+    "not_online": "it is not on disk, or its entry does not say so",
     "limit": "no read or no time was left, or it is too large",
     "too_wide": "the search would read too many events",
-    "unavailable": "the source gave no answer",
+    "unavailable": "the source gave no answer, or none that can be used",
 }
 
 

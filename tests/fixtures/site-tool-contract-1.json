@@ -268,13 +268,8 @@
   "uss_read: never_empty is False",
   "uss_read: never_whole is False",
   "why limit: no read or no time was left, or it is too large",
-  "why not_one: the name stands for more than one",
-  "why not_online: it is not on disk",
   "why not_readable: it does not exist, or the user may not read it",
-  "why refused: Rosetta did not send it",
   "why too_wide: the search would read too many events",
-  "why unavailable: the source gave no answer",
-  "why wrong_kind: it is of another kind, such as a library, a directory or no text",
   "zos_program_map ends a call with: zos_program_map of A.B A was cut before anything of it came",
   "zos_program_map ends a call with: zos_program_map of A.B A was not read: no read or no time was left, or it is too large",
   "zos_program_map.rows.certain: flag",
@@ -311,7 +306,12 @@
   "zos_program_map.rows: rows",
   "zos_program_map: empty_is_cut is False",
   "zos_program_map: never_empty is False",
-  "zos_program_map: never_whole is False"
+  "zos_program_map: never_whole is False",
+  "why not_one: the name stands for more than one thing, such as two steps of a job",
+  "why not_online: it is not on disk, or its entry does not say so",
+  "why refused: Rosetta did not send it: a name or a value in it has a wrong form, is not allowed, or is not tried at the moment",
+  "why unavailable: the source gave no answer, or none that can be used",
+  "why wrong_kind: it is something that this read does not take, such as a library, a directory or data that is no text"
  ],
  "at_least": {
   "tools of a site": 20,
@@ -357,7 +357,10 @@
   "libraries of a map": 8,
   "parameters of splunk_search": 20,
   "entries of a list of splunk_explore": 16,
-  "texts of 64 characters of splunk_explore": 58
+  "texts of 64 characters of splunk_explore": 58,
+  "calls of one question": 2,
+  "rows of dataset_lines with find": 200,
+  "characters of a line of dataset_lines": 1000
  },
  "values": {
   "identifier": [
@@ -500,6 +503,12 @@
      "ab"
     ],
     "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "dataset": "A",
+    "find": [
+     "a"
+    ]
    }
   ],
   "dataset_list": [
@@ -1259,6 +1268,11 @@
    "tool.yaml": "contract: 1\nname: site_every_field_09\ndescription: \"AZ az 09 . , ; : ( ) / ' % + = # $ @ -\"\nreads: [dataset_lines, dataset_read, jes_spool_read, splunk_search]\narguments:\n  report: {kind: mvs_dataset, description: \"The report, such as PAY.REPORT\"}\n  text_to_find_0: {kind: text, description: \"A text\"}\n  which: {kind: enum, description: \"One of a list\", values: [DAILY, \"aZ09_.:-\"]}\n  days: {kind: integer, description: \"Days back\", minimum: -1, maximum: 400}\n",
    "tool.py": "\"\"\"Uses each thing that the contract offers beside the reads' own fields.\"\"\"\nimport collections\nimport dataclasses\nimport datetime\nfrom decimal import Decimal\n\nUSES = (abs, all, any, bin, bool, bytearray, bytes, callable, chr, classmethod, complex, delattr, dict, dir, divmod, enumerate, filter, float, format,\n        frozenset, getattr, globals, hasattr, hash, hex, id, int, isinstance, issubclass, iter, len, list, locals, map, max, memoryview, min, next, object,\n        oct, ord, pow, property, range, repr, reversed, round, set, setattr, slice, sorted, staticmethod, str, sum, super, tuple, type, vars, zip)\n\n\n@dataclasses.dataclass\nclass Part:\n    name: str\n    said: str = \"\"\n\n\ndef run(reads, *, report, days, which, text_to_find_0):\n    print(\"goes nowhere\")\n    since = reads.now - datetime.timedelta(days=days)\n    log = reads.jes_spool_read(job_id=\"JOB01234\", ddname=\"JESMSGLG\", system=None)\n    lines = log.lines\n    found, member, search = reads.several([\n        (\"dataset_lines\", {\"dataset\": report, \"find\": (text_to_find_0, \"b\"), \"from_line\": None}),\n        [\"dataset_read\", {\"dataset\": report + \"(A)\"}],\n        (\"splunk_search\", {\"template\": \"steps\", \"parameters\": {\"days\": days}}),\n    ])\n    again = reads.dataset_lines(dataset=report, find=[text_to_find_0, \"b\"])\n    out = [Part(\"since\", f\"{since:%Y-%m-%d %H:%M} {since.tzinfo}\"), Part(\"which\", which), Part(\"log\", f\"{lines} {log.gap}\")]\n    if not member.ok:\n        out.append(Part(\"member\", f\"{member.why}, {member.told or 'nothing told'}, {member.lines}, {member.whole}\"))\n    if not search.whole:\n        out.append(Part(\"search\", f\"{search.ok} {search.why!r} {search.told!r} {search.rows}\"))\n    out.append(Part(\"found\", f\"{found.last} {again.rows == found.rows} {Decimal(found.rows[0]['text'])}\"))\n    try:\n        {}[\"none\"]\n    except KeyError as error:\n        out.append(Part(\"caught\", str(error)))\n    counted = collections.Counter(type(one).__name__ for one in USES)\n    return \"\\n\".join(f\"{one.name}: {one.said}\" for one in out) + f\"\\n{sum(counted.values())} names\"\n",
    "cases.yaml": "- question: \"What does the report hold?\"\n  now: \"2026-01-28T09:30:00\"\n  recorded: \"2026-01-28\"\n  arguments: {report: PAY.REPORT, text_to_find_0: \"0012\", which: \"aZ09_.:-\", days: 2}\n  reads:\n    - read: jes_spool_read\n      arguments: {job_id: JOB01234, ddname: JESMSGLG}\n      gives: {lines: [a, 0012], gap: null}\n    - read: dataset_lines\n      arguments: {dataset: PAY.REPORT, find: [\"0012\", b]}\n      ok: true\n      whole: true\n      gives: {last: 7, rows: [{number: 7, text: 0012, hit: true}]}\n    - read: dataset_read\n      arguments: {dataset: PAY.REPORT(A)}\n      ok: false\n      why: not_online\n      told: \"It is on a tape.\"\n    - read: splunk_search\n      arguments: {template: steps, parameters: {days: 2}}\n      whole: false\n      gives: {rows: []}\n  must_hold: [\"since: 2026-01-26 09:30 UTC\", \"which: aZ09_.:-\", \"log: ['a', '0012'] None\", \"member: not_online, It is on a tape., [], False\", \"search: True '' '' []\", \"found: 7 True 12\", \"caught: 'none'\", \"59 names\"]\n  must_not_hold: [\"goes nowhere\"]\n- arguments: {report: PAY.REPORT, text_to_find_0: a, which: DAILY, days: -1}\n  reads:\n    - read: jes_spool_read\n      arguments: {job_id: JOB01234, ddname: JESMSGLG}\n      ok: false\n      why: not_readable\n  must_hold: [\"was not read: it does not exist, or the user may not read it\"]\n"
+  },
+  "site_fine_print_1": {
+   "tool.yaml": "# Kept as written: é, and no arguments.\ncontract: 1\nname: site_fine_print_1\ndescription: \"What the guide promises and no other example shows\"\nreads: [dataset_read, dataset_lines, job_status, uss_read, search_code, member_list]\n",
+   "tool.py": "\"\"\"Rests on what the guide promises and no other example shows: é.\"\"\"\r\nimport collections.abc\r\nimport re, json, datetime, calendar, time, decimal, fractions, math, statistics, collections, itertools, functools, operator, string, textwrap\r\nimport unicodedata, difflib, bisect, heapq, dataclasses, enum, typing, copy, struct, binascii, base64, hashlib, zlib, csv, io\r\nfrom json.decoder import JSONDecodeError\r\n\r\nCODECS = ('ascii', 'latin-1', 'utf-8', 'utf-16', 'cp1252', 'cp1255', 'cp037', 'cp273', 'cp424', 'cp500', 'cp1026', 'cp1140')\r\n\r\n\r\ndef run(reads):\r\n    nobody = reads.several([])\r\n    same = reads.several([(\"dataset_read\", {\"dataset\": \"A.B(C)\"})] * 13)\r\n    try:\r\n        needed = reads.dataset_lines(dataset=\"A.B\", find=[\"a\"]).rows\r\n    except Exception:\r\n        needed = \"caught\"\r\n    wrong, file, code, job = reads.several([\r\n        (\"dataset_read\", {\"dataset\": \"no name / at all\"}),\r\n        (\"uss_read\", {\"path\": \"/a/b\"}),\r\n        (\"search_code\", {\"project\": \"a/b\", \"query\": \"MOVE A\", \"ref\": \"main\"}),\r\n        (\"job_status\", {\"job_name\": \"PAYJOB\", \"owner\": \"PAY\"}),\r\n    ])\r\n    for one in (wrong, file):\r\n        if one.ok:\r\n            return \"both have to fail\"\r\n    try:\r\n        json.loads(\"{\")\r\n    except JSONDecodeError as error:\r\n        place = error.pos\r\n    day = datetime.datetime.strptime(\"2026-01-26T15:10:00+0000\", \"%Y-%m-%dT%H:%M:%S%z\")\r\n    return \"\\n\".join([\r\n        f\"nobody {nobody} {isinstance(nobody, collections.abc.Sequence)}, {len(same)} times {same[12].lines}, needed {len(needed)}\",\r\n        f\"wrong {wrong.why} {wrong.lines} {wrong.whole}, file {file.why} {file.rows} {file.last} {file.code_page}\",\r\n        f\"code {code.ok} {code.whole} {code.next}, job {job.rows[0]['status']}\",\r\n        f\"now {reads.now.isoformat()}, {(day - reads.now).days} days, place {place}\",\r\n        \"codecs \" + \" \".join(\"1\".encode(one).hex() for one in CODECS),\r\n        f\"hash {hashlib.sha256(b'').hexdigest()[:8]}\",\r\n        \"a tab\\tand é\",\r\n    ])\r\n",
+   "cases.yaml": "- arguments: {}   # no now: then it is the first of January\n  reads:\n    - {read: member_list, arguments: {library: NOBODY.ASKS}, gives: {rows: []}}\n    - {read: dataset_read, arguments: {dataset: A.B(C)}, gives: {lines: [x]}}\n    - {read: dataset_lines, arguments: {find: [a], dataset: A.B}, gives: {rows: [{number: 1, text: a, hit: true}], last: 1}}\n    - {read: dataset_read, arguments: {dataset: no name / at all}, ok: false, why: refused}\n    - {read: uss_read, arguments: {path: /a/b}, ok: false, why: wrong_kind}\n    - {read: search_code, arguments: {ref: main, query: MOVE A, project: a/b}, gives: {next: 2, rows: []}}\n    - {read: job_status, arguments: {owner: PAY, job_name: PAYJOB}, gives: {rows: [{job_name: PAYJOB, job_id: JOB01234, status: A NEW WORD, completion: \"\"}]}}\n  must_hold:\n    - nobody [] True, 13 times ['x'], needed 1\n    - wrong refused [] False, file wrong_kind [] None None\n    - code True False 2, job A NEW WORD\n    - \"now 2026-01-01T00:00:00+00:00, 25 days, place 1\"\n    - codecs 31 31 31 fffe3100 31 31 f1 f1 f1 f1 f1 f1\n    - hash e3b0c442\n    - \"needed 1\\nwrong\"\n    - \"a tab\\tand é\"\n    - tim\n- arguments: {}\n  reads:\n    - {read: dataset_read, arguments: {dataset: A.B(C)}, gives: {lines: [x]}}\n    - {read: dataset_lines, arguments: {dataset: A.B, find: [a]}, whole: false, gives: {rows: [], last: 400}}\n  must_hold: [was cut before anything of it came]\n  must_not_hold: [caught]\n"
   }
  }
 }
