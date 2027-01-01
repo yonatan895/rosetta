@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
 import subprocess
 
 import pytest
@@ -44,6 +45,9 @@ case "$*" in
     case "$*" in *jsonpath*) printf '%s' "${STS_REPLICAS:-1}" ;; *) [ "${STS_ABSENT:-}" = 1 ] || echo statefulset.apps/qdrant ;; esac ;;
   *'get secret '*'-apikey '*)
     printf '%s' "${WRITER_KEY_B64:-}" ;;
+  *'get deployment/rag-agent '*)
+    [ "${RUNNING_FAIL:-}" != 1 ] || { echo 'dial tcp: i/o timeout' >&2; exit 1; }
+    printf '%s' "${RUNNING:-}" ;;
   *'exec -i deploy/rag-agent -- python3 -c '*)
     [ "${EXEC_FAIL:-}" != 1 ] || { echo 'error: unable to upgrade connection: container not found' >&2; exit 1; }
     while [ "$1" != "--" ]; do shift; done; shift
@@ -469,3 +473,27 @@ def test_who_may_read_which_manuals_is_asked_before_the_way_back(tree, qdrant):
     for more in ((), ("--documents-open-ok",)):
         _go_back(tree, qdrant, *more, MANUAL_ACCESS_FILE="manual-access.yaml")
         assert _log(tree).splitlines()[-1].endswith(" ".join(('--access {"everything":["team-a"]}', *more)))
+
+
+def test_a_limit_that_runs_is_never_forgotten_on_the_way_back(tree, qdrant):
+    """The settings have lost the key, and no file with the usual name lies beside them: only the running agent
+    still knows of the limit. Without the limit, or with the word before the command, the way back is the ordinary one."""
+    limited = json.dumps({"items": [{"kind": "Deployment", "spec": {"template": {"spec": {"containers": [
+        {"name": "agent", "env": [{"name": "MANUAL_ACCESS", "value": "{}"}]}]}}}}]}, indent=4)
+    (tree / "manual-access-site.yaml").write_text("everything: [team-a]\n")
+    (tree / "said.env").write_text("MANUAL_ACCESS_OFF_CONFIRMED=true\n")
+    _two_generations(qdrant)
+    lost = "E_MANUAL_ACCESS_OFF: the running agent limits who may read which manuals"
+    for more, env, refusal in (
+            ((), {"RUNNING": limited}, lost),
+            (("--documents-open-ok",), {"RUNNING": limited}, lost),
+            (("--qdrant-url", qdrant.url), {"RUNNING": limited}, lost),
+            ((), {"RUNNING": limited, "AIRGAP_ENV": str(tree / "said.env")}, lost),
+            ((), {"RUNNING_FAIL": "1"}, "E_MANUAL_ACCESS_UNREADABLE: ")):
+        refused = _go_back(tree, qdrant, *more, **env)
+        assert refused.returncode == 1 and refusal in refused.stderr, (more, env, refused.stderr)
+        assert qdrant.aliases[L] == GEN_B and qdrant.ops == [] and "i/o timeout" not in refused.stderr
+    for to, env in ((GEN_A, {"RUNNING": limited.replace("MANUAL_ACCESS", "GOALS_URL")}), (GEN_B, {}),
+                    (GEN_A, {"RUNNING": limited, "MANUAL_ACCESS_OFF_CONFIRMED": "true"})):
+        back = _go_back(tree, qdrant, to=to, **env)
+        assert back.returncode == 0 and qdrant.aliases[L] == to, back.stderr

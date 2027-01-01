@@ -1459,6 +1459,9 @@ Afterwards, with B serving:
 <a id="going-back"></a>**Going back to A.** The alias moves before A's deploy, because A's agent refuses B's index and would never become Ready.
 When nobody gets an answer already, do step 3 before step 2.
 
+**With [limited manuals](deploy.md#manual-access), an A that does not know `MANUAL_ACCESS_FILE` opens every document to every user,** and
+nothing refuses it. Before step 3 [take the service away from the limited groups](deploy.md#manual-access-off).
+
 1. No ingest Job runs.
 2. When B names [authors of site tools](deploy.md#site-tool-drafts-off), an admin first takes the permission for API keys from their group in Open WebUI. The next `try` then says that the key is refused.
    When B had brought OpenObserve v1.2.0 and A has v1.1.2, give it [a volume that A can read](deploy.md#openobserve-going-back)
@@ -1498,8 +1501,8 @@ remove `INGEST_REINGEST`.
 
 **4. Back to A on the same index,** after an upgrade without re-ingest. First finish an ingest of B that stopped halfway (the first
 line of `generations.sh list` says `sidecar present`), or [remove its build](#remove-an-unpublished-build): if A does not know the
-version of its state file, every ingest of A stops with `unrecognized publish state`. Do step 2 of [going back](#going-back). Then,
-from A's workspace, with A's own `airgap.env`, `sh scripts/tools/run-task.sh airgap:deploy`. A deploy never moves data back and
+version of its state file, every ingest of A stops with `unrecognized publish state`. Heed the warning and do step 2 of
+[going back](#going-back). Then, from A's workspace, with A's own `airgap.env`, `sh scripts/tools/run-task.sh airgap:deploy`. A deploy never moves data back and
 never changes a volume. When B built its own index, use all of [going back](#going-back).
 
 <a id="restart-after-going-back"></a>**With live tools on, restart the agent after going back,** by either way, once the pods of the sources are Ready:

@@ -1566,6 +1566,18 @@ resolve_manual_access() {
     unset _beside
 }
 
+# That limit ends only on purpose. Refuses when the running agent or its worker of goals has one and these settings have none: with a
+# lost key nobody would see what opens. $1 = what would happen; $2 = a file with the running objects, else this asks the cluster.
+refuse_lost_manual_access() {
+    [ -z "${MANUAL_ACCESS_FILE:-}" ] && [ "$MANUAL_ACCESS_OFF_CONFIRMED" != true ] || return 0
+    if [ -n "${2:-}" ]; then _ma_runs=$(cat "$2"); else
+        _ma_runs=$($KC -n "$NAMESPACE" get deployment/rag-agent deployment/rag-goals --ignore-not-found -o json 2>/dev/null)
+    fi || die "E_MANUAL_ACCESS_UNREADABLE: cannot read whether the running agent limits who may read which manuals, and these settings have no MANUAL_ACCESS_FILE. Nothing was changed. Run the command again when deployment/rag-agent in namespace $NAMESPACE can be read"
+    ! printf '%s\n' "$_ma_runs" | grep -Eq '"name": *"MANUAL_ACCESS"' ||
+        die "E_MANUAL_ACCESS_OFF: the running agent limits who may read which manuals, and these settings have no MANUAL_ACCESS_FILE: $1. Nothing was changed. Set the key again, or, if that is meant, run this command once with MANUAL_ACCESS_OFF_CONFIRMED=true before it (docs/deploy.md#manual-access-off)"
+    unset _ma_runs
+}
+
 # What the serving index and Open WebUI have beside that file (docs/deploy.md#manual-access-table); $1 = a label, whose
 # documents are then listed by name. Read only, and nothing while the key is unset.
 show_manual_access() {

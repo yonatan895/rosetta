@@ -480,11 +480,7 @@ preflight_cluster_state() {
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"
 
-        # The limit of who reads which manual ends only on purpose: a lost key would open every document without a word.
-        if [ -z "${MANUAL_ACCESS_FILE:-}" ] && [ "$MANUAL_ACCESS_OFF_CONFIRMED" != true ] &&
-            grep -Eq '"name": *"MANUAL_ACCESS"' "$_pf_dir/app-existing.json"; then
-            die "E_MANUAL_ACCESS_OFF: the running agent limits who may read which manuals, and these settings have no MANUAL_ACCESS_FILE: everybody who can sign in would read every document. Nothing was changed. Set the key again, or, if that is meant, run this command once with MANUAL_ACCESS_OFF_CONFIRMED=true before it (docs/deploy.md#manual-access-off)"
-        fi
+        refuse_lost_manual_access "everybody who can sign in would read every document" "$_pf_dir/app-existing.json"
 
         # Objects omitted from the first Helm release never enter its history: inspect the
         # fixed legacy inventory; failed discovery or reads stop the deploy.

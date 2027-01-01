@@ -2595,14 +2595,16 @@ oc -n "$NAMESPACE" exec deploy/rag-agent -- python3 -m rosetta.tools.signed --as
 | a document's label | `access-labels.conf` and an ordinary ingest | from the switch; after `"result": "outdated"` run it once more |
 | one document, at once | no quick way: take the groups of its label out of the file, which closes the whole label | as in the first line |
 
-After you closed a document, delete the goals that read it: they keep the label it had. What a person was shown stays in their chat until the
-[purge](#chats).
+After you closed a document, a [goal](#goals) that had read it keeps the label it had. Who may open the goal and read that label still sees
+what it took from the document, for up to 30 days after the goal's last order. Only the goal's owner can delete it before, no operator: ask
+them. To close it at once, take the line of the old label out of the file and deploy; that closes all documents of this label. What a person
+was shown stays in their chat until the [purge](#chats).
 
 <a id="manual-access-off"></a>**Off, and back.** Take the key out and move the file away from `airgap.env`. Then `airgap:validate` and `airgap:deploy` refuse, until you
 run each once with `MANUAL_ACCESS_OFF_CONFIRMED=true` before the command. Then everybody reads everything. [Going back](install_and_ops.md#going-back) to an
-older index refuses (`E_REPOINT_OPENS`) when a document would open to more groups or come back; `--documents-open-ok` accepts that. **An older
-release knows no limit:** before you go back to one, take the limited groups out of `OPENWEBUI_OIDC_ALLOWED_ROLES`, deploy, and wait until their
-sessions have ended.
+older index refuses (`E_REPOINT_OPENS`) when a document would open to more groups or come back; `--documents-open-ok` accepts that. When
+only the running agent still has the limit, because the key was lost, going back refuses as the deploy does. **An older release knows no
+limit:** before you go back to one, take the limited groups out of `OPENWEBUI_OIDC_ALLOWED_ROLES`, deploy, and wait until their sessions have ended.
 
 <a id="one-agent"></a>
 ## One agent: upgrade from a release with Team models (decided 2026-12-27)

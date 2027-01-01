@@ -11,7 +11,7 @@
 # by docs/adr/0021-retire-flat-collection-migration.md: each refuses before any
 # cluster call, naming the last release that has them.
 # While a file says who may read which manuals it refuses when a document would open there to more groups than now, unless
-# --documents-open-ok says so (docs/deploy.md#manual-access-off).
+# --documents-open-ok says so, and when only the running agent still has that limit (docs/deploy.md#manual-access-off).
 # Uses the writer key (`api-key`), sent on stdin, never printed.
 # Runbook: $REEMBED_RUNBOOK (common.sh).
 
@@ -91,6 +91,7 @@ case "$REPLICAS" in
 esac
 
 take_change_lock airgap:retire-legacy
+refuse_lost_manual_access "documents that are closed now could open in $REPOINT_TO, and nothing would say so"
 _key_b64=$($KC -n "$NAMESPACE" get secret "$QDRANT_NAME-apikey" -o "jsonpath={.data['api-key']}" 2>/dev/null) || _key_b64=""
 [ -n "$_key_b64" ] ||
     die "E_RETIRE_NO_WRITER_KEY: cannot read key api-key of Secret $QDRANT_NAME-apikey; nothing was changed"
