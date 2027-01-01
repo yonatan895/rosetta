@@ -167,6 +167,7 @@ from rosetta.agent.live_state import (
     entry_tag,
     observe_docs_question,
 )
+from rosetta.agent.manual_access import UNPROVEN, Access, RightsUnproven
 from rosetta.agent.metrics import (
     endpoint_for_path,
     record_admission,
@@ -336,6 +337,8 @@ draft_quota = site_drafts.Quota()
 # Checks the docs Pipe's statement of a user's groups (agent/user_groups.py); made in lifespan with
 # its key. Without one no request has groups.
 group_statements: GroupStatements = GroupStatements(None)
+# Which passages a user may read (agent/manual_access.py). Nothing sets it: every user may read every document.
+manual_access: Access | None = None
 # Digest of the answer-shaping Settings, fixed in lifespan with them (rosetta.answer_settings).
 settings_digest: str | None = None
 # The served models after the first, by id, fixed in lifespan (agent/served_models.py). The first
@@ -3027,7 +3030,8 @@ async def _search_response(req, response, owner):
     request_id = request.state.request_id
     started = owner.started
     _require_query_length(request_id, req.query)
-    rsc = resources(scope=Scope.no_limit())
+    scope = await _caller_scope(request)
+    rsc = resources(scope=scope)
     generation = await serving_generation()
     bound = bound_settings(generation, settings)
     with use_span(root_span, end_on_exit=False):
@@ -3063,7 +3067,7 @@ async def _search_response(req, response, owner):
     timing_parts = _timing_parts(timings)
     if timing_parts:
         response.headers["Server-Timing"] = ", ".join(timing_parts)
-    references = await _mint_references(request_id, generation, hits)
+    references = await _mint_references(request_id, generation, hits, scope)
     _record_endpoint(request, "search", _answered_outcome(timings), started, query_class=kind, hits=len(hits))
     return SearchResponse(
         request_id=request_id,
@@ -3096,6 +3100,7 @@ async def v1_where_used(request: Request, req: WhereUsedRequest) -> WhereUsedRes
 
 async def _where_used_response(owner, req):
     request_id, started = owner.request.state.request_id, owner.started
+    passages = door.passages(await _caller_scope(owner.request))
     physical = bound_settings(await serving_generation(), settings).qdrant_collection
     index = await where_used.phrase_index_state(door.control(), physical)
     if index == "unreadable":
@@ -3106,7 +3111,7 @@ async def _where_used_response(owner, req):
         raise AppError(422, where_used.NO_INDEX_CODE, where_used.NO_INDEX_MESSAGE)
     try:
         result = await name_sweep(
-            door.passages(Scope.no_limit()), physical, req.name, where_used.sweep_limits(settings),
+            passages, physical, req.name, where_used.sweep_limits(settings),
             scope=sweep_scope(req.product, req.version, req.doc_id),
             prefixes=where_used.sweep_prefixes(settings),
         )
@@ -3154,7 +3159,8 @@ async def v1_site_draft(request: Request) -> JSONResponse:
 async def _site_draft_response(owner: _RequestSpan) -> JSONResponse:
     request, request_id = owner.request, owner.request.state.request_id
     body = bytearray(await request.body())
-    groups = _user_groups(request, body).names
+    found = _user_groups(request, body)
+    groups, scope = found.names, _scope_of(request, found)
     # The tag that the reads of a question are audited with, and the proof that the docs Pipe sent this.
     tag = entry_tag("tool_research", settings, request.headers.raw)
     if tag is None or site_runner is None or settings.site_tool_authors().isdisjoint(groups):
@@ -3178,14 +3184,16 @@ async def _site_draft_response(owner: _RequestSpan) -> JSONResponse:
         if problems:
             log.info(json_log(request_id, "site_draft", tool=asked.name, outcome="problems", problems=len(problems), audit_tag=tag))
             return JSONResponse({"tool": asked.name, "problems": problems})
-        seen, why = await _try_draft(owner, draft, groups, tag)
+        seen, why = await _try_draft(owner, draft, groups, tag, scope)
         told = await asyncio.to_thread(draft.answer, seen, why)
         log.info(json_log(request_id, "site_draft", tool=asked.name, version=told["version"], outcome="refused" if seen is None else seen.outcome,
                           code=None if seen is None else seen.code, reads=0 if seen is None else len(seen.rests), audit_tag=tag))
         return JSONResponse(told)
 
 
-async def _try_draft(owner: _RequestSpan, draft: site_drafts.Draft, groups: frozenset[str], tag: str) -> tuple[SiteToolObservation | None, str]:
+async def _try_draft(
+    owner: _RequestSpan, draft: site_drafts.Draft, groups: frozenset[str], tag: str, scope: Scope,
+) -> tuple[SiteToolObservation | None, str]:
     """What the one call came to, or why there was none: as a question of its author to the first model that has this one call."""
     assert draft.tool is not None
     catalogue, clients = _mode_catalogue(owner, _model_catalogue(None), groups, tag), _live_clients()
@@ -3199,7 +3207,7 @@ async def _try_draft(owner: _RequestSpan, draft: site_drafts.Draft, groups: froz
         model=None, groups=groups, key_class=None, build=build, question=draft.asked.said, chat=None, origin=None, observed_before=None,
         tools=_ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False, clients=clients), level=None, research_mode=False)
     core_input = AnswerCoreInput(query=draft.asked.said, searched_texts=(draft.asked.said,), hits=[], tool_research=True)
-    await _attach_tool_research(owner, core_input, facts, replace(core_deps(resources(scope=Scope.no_limit())), settings=own, lookup=None), draft=draft)
+    await _attach_tool_research(owner, core_input, facts, replace(core_deps(resources(scope=scope)), settings=own, lookup=None), draft=draft)
     seen = next((one for one in core_input.tool_ledger.observations if isinstance(one, SiteToolObservation)), None) if core_input.tool_ledger else None
     return seen, "" if seen is not None else "its arguments hold a text that Rosetta takes no question with"
 
@@ -3220,11 +3228,11 @@ def evidence_service(scope: Scope) -> EvidenceService:
 
 
 async def _mint_references(
-    request_id: str, generation: ServingGeneration, hits: list[SearchHit]
+    request_id: str, generation: ServingGeneration, hits: list[SearchHit], scope: Scope,
 ) -> dict[str, str]:
     """Best-effort exact-read references for served hits; a fault yields `reference: null`."""
     try:
-        return await evidence_service(Scope.no_limit()).mint_references(generation, [h.chunk_id for h in hits])
+        return await evidence_service(scope).mint_references(generation, [h.chunk_id for h in hits])
     except Exception as exc:  # noqa: BLE001
         log.warning(json_log(request_id, "evidence_mint", error=error_type(exc)))
         return {}
@@ -3259,8 +3267,9 @@ async def v1_evidence(
 async def _evidence_response(owner, reference, max_bytes, product, version):
     request = owner.request
     request_id, started = owner.request.state.request_id, owner.started
+    service = evidence_service(await _caller_scope(request))
     try:
-        evidence = await evidence_service(Scope.no_limit()).read_evidence(
+        evidence = await service.read_evidence(
             TrustedCaller(), reference, max_bytes=max_bytes, product=product, version=version,
         )
     except EvidenceFailure as exc:
@@ -3328,6 +3337,7 @@ async def v1_sources(
 async def _sources_response(owner, limit, cursor, product, version):
     request = owner.request
     request_id, started = request.state.request_id, owner.started
+    service = evidence_service(await _caller_scope(request))
     # The first page lists the gate-validated build; a cursor page is pinned to its own build.
     served = None
     if cursor is None:
@@ -3336,7 +3346,7 @@ async def _sources_response(owner, limit, cursor, product, version):
             raise AppError(503, "representation_unavailable", _REPRESENTATION_UNAVAILABLE)
         served = generation.binding.build_id
     try:
-        page = await evidence_service(Scope.no_limit()).list_sources(
+        page = await service.list_sources(
             TrustedCaller(), limit=limit, cursor=cursor, served_build=served,
             product=product, version=version,
         )
@@ -3844,8 +3854,9 @@ async def _answer_response(
     request_id = owner.request.state.request_id
     model = await _choose_model(owner, req.model_id)
     _require_message(request_id, req.query, req.splunk_context, req.product, req.version)
-    groups: frozenset[str] = frozenset()  # the route takes no statement of a user's groups
-    rsc = resources(model, _require_reasoning_model(request_id, model, groups, "answer"), scope=Scope.no_limit())
+    scope = await _caller_scope(owner.request)
+    groups: frozenset[str] = frozenset()  # the route permits nothing else per group
+    rsc = resources(model, _require_reasoning_model(request_id, model, groups, "answer"), scope=scope)
     bound, build = await serving_settings(model)
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
@@ -3980,14 +3991,14 @@ async def chat_completions(request: Request, response: Response):
 
 
 async def _chat_from_body(request: Request, response: Response, owner: _RequestSpan):
-    req, groups = await _read_chat_request(request, owner)
+    req, groups, scope = await _read_chat_request(request, owner)
     owner.span.set_attribute("rag.stream", req.stream)
-    return await _chat_response(req, response, owner, groups)
+    return await _chat_response(req, response, owner, groups, scope)
 
 
-async def _read_chat_request(request: Request, owner: _RequestSpan) -> tuple[ChatRequest, frozenset[str]]:
+async def _read_chat_request(request: Request, owner: _RequestSpan) -> tuple[ChatRequest, frozenset[str], Scope]:
     """Body budget, read and validation of one admitted chat in its slot and deadline, with its
-    user's proven groups; bytes stay local (never cached on the long-lived Request) and parse in a
+    user's proven groups and what they may read; bytes stay local (never cached on the long-lived Request) and parse in a
     worker thread."""
     gate = getattr(request.state, "body_gate", None)
     if gate is not None:
@@ -4018,16 +4029,37 @@ async def _read_chat_request(request: Request, owner: _RequestSpan) -> tuple[Cha
     except ClientDisconnect:
         owner.abort()
         raise AppError(422, "invalid_request", "request body failed validation") from None
-    groups = _user_groups(request, body).names
-    return await asyncio.to_thread(_parse_chat_body, body, request.headers.get("content-type")), groups
+    found = _user_groups(request, body)
+    scope = _scope_of(request, found)
+    return await asyncio.to_thread(_parse_chat_body, body, request.headers.get("content-type")), found.names, scope
+
+
+def _scope_of(request: Request, found: UserGroups) -> Scope:
+    """What the user of these groups may read. With a limit, groups that were not proven end the request."""
+    if manual_access is None:
+        return Scope.no_limit()
+    try:
+        return manual_access.scope(found)
+    except RightsUnproven as unproven:
+        log.warning(json_log(request.state.request_id, "manual_access", outcome="refused", reason=unproven.cause))
+        raise AppError(403, *UNPROVEN) from None
+
+
+async def _caller_scope(request: Request) -> Scope:
+    """`_scope_of` for a route that permits nothing else per group: without a limit it checks no statement."""
+    if manual_access is None:
+        return Scope.no_limit()
+    return _scope_of(request, _user_groups(request, bytearray(await request.body())))
 
 
 def _user_groups(request: Request, body: bytearray) -> UserGroups:
-    """The proven groups of a chat request's user, for whatever is permitted per group: checked
+    """The proven groups of a request's user, for whatever is permitted per group: checked
     while the body is read, because the statement covers the exact bytes, which are dropped then."""
     started = getattr(request.state, "started", None)
     waited_s = time.monotonic() - started if started is not None else 0.0
-    found = group_statements.of(request.headers.raw, request.url.path, body, waited_s=waited_s)
+    # A GET has its arguments in the address and no body: the statement covers them there.
+    target = f"{request.url.path}?{request.url.query}" if request.method == "GET" else request.url.path
+    found = group_statements.of(request.headers.raw, target, body, waited_s=waited_s)
     if found.cause not in (None, "not_configured", "absent"):
         log.warning(json_log(getattr(request.state, "request_id", "unknown"), "user_groups",
                              outcome="refused", reason=found.cause))
@@ -4174,7 +4206,7 @@ def _investigation_start(
 
 async def _prepare_chat_local(
     owner: _RequestSpan, model: ServedModel | None, groups: frozenset[str],
-    messages: list[ChatMessage], splunk_context: str | None,
+    messages: list[ChatMessage], splunk_context: str | None, scope: Scope,
 ) -> _ChatLocal:
     """What the agent decides alone about a chat turn, each an ordinary HTTP error: the turn's
     validation, the configured reasoning model, the serving gate. Nothing here waits on the
@@ -4186,7 +4218,7 @@ async def _prepare_chat_local(
     # `model` reports what ran (always the served reasoning model); the caller field is ignored.
     llm_model = settings.require_reasoning_model()
 
-    deps = core_deps(resources(model, credential, scope=Scope.no_limit()))
+    deps = core_deps(resources(model, credential, scope=scope))
     bound, build = await serving_settings(model)
     return _ChatLocal(turn, replace(deps, settings=bound), build, llm_model)
 
@@ -4684,7 +4716,7 @@ async def _summary_frames(
 
 
 async def _chat_response(
-    req: ChatRequest, response: Response, owner: _RequestSpan, groups: frozenset[str]
+    req: ChatRequest, response: Response, owner: _RequestSpan, groups: frozenset[str], scope: Scope,
 ) -> Response | ChatCompletionsResponse:
     root_span = owner.span
     request_id = owner.request.state.request_id
@@ -4715,7 +4747,7 @@ async def _chat_response(
         owner.rebound(settings.tool_research_deadline_s)
     start = _investigation_start(req, tools.catalogue, level, settings) if tools.research else None
     local = replace(await _prepare_chat_local(
-        owner, model, groups, req.messages if start is None else start.messages, req.splunk_context), start=start)
+        owner, model, groups, req.messages if start is None else start.messages, req.splunk_context, scope), start=start)
     # A log holds what earlier rounds read, also where the round was stopped before its list of reads.
     earlier_round: Literal["other"] | None = "other" if start is not None and start.state.round > 1 else None
     facts = TurnFacts(

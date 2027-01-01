@@ -1731,6 +1731,20 @@ def test_a_question_whose_connection_was_lost_is_asked_once_more(monkeypatch, lo
         assert _final_status(events) == SOURCE_MATCHED
 
 
+@pytest.mark.parametrize("refusals", [1, 2])
+def test_a_question_refused_for_unproven_rights_is_asked_once_more_with_a_new_statement(monkeypatch, refusals):
+    monkeypatch.setenv(docs_pipe.GROUP_KEY_ENV, "k" * 40)
+    answers = FakeAgent()
+    refused = FakeAgent(status=403, body=json.dumps({"code": "rights_unproven", "message": UPSTREAM_TEXT}).encode())
+    content, events = run_pipe(None, transport=httpx.MockTransport(
+        lambda request: (refused if len(refused.requests) < refusals else answers).handler(request)))
+    first, second = refused.requests + answers.requests
+    assert first.content == second.content
+    assert first.headers[docs_pipe.GROUPS_HEADER] != second.headers[docs_pipe.GROUPS_HEADER]
+    told = docs_pipe.ERROR_MESSAGES["rights_unproven"]
+    assert (content == told and _final_status(events) == docs_pipe.FAILED) if refusals == 2 else content.startswith("Answer.")
+
+
 @pytest.mark.parametrize(("lost", "question", "calls"), [
     ([_step("job")], "What is a job?", 1),
     ([_step("job"), format_openai_done()], "x", 1),

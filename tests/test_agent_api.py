@@ -701,6 +701,7 @@ def test_router_and_http_exception_errors_use_fixed_envelopes(client):
         raise HTTPException(status_code=418, detail="I'm a teapot with secrets")
 
     resp = client.get("/teapot")
+    app_mod._remove_route(app_mod.app.router.routes[-1])
     assert resp.status_code == 418
     assert resp.json() == {"code": "http_error", "message": "request failed"}
     assert "teapot with secrets" not in resp.text

@@ -283,7 +283,7 @@ have only the class name of the exception; for `internal` the log also has the c
 | `evidence_budget_exceeded` | 413 | the passage is larger than `max_bytes` or `EVIDENCE_MAX_BYTES` |
 | `evidence_timeout`, `sources_timeout` | 504 | the read took longer than `EVIDENCE_TIMEOUT_S` |
 | `upstream_error`, `evidence read failed` or `sources listing failed` | 502 | Qdrant failed during the read |
-| `authentication_required`, `access_unavailable` | 401, 503 | reserved for access rights on evidence; does not occur while every user may read all manuals |
+| `authentication_required`, `access_unavailable`, `rights_unproven` | 401, 503, 403 | reserved for access rights on the manuals ([ADR-0037](adr/0037-document-access.md)); does not occur while every user may read all manuals |
 | `name_sweep_index_missing` | 422 | `/v1/where-used` needs a phrase index; the message says how to get it |
 | `name_sweep_index_unreadable` | 503 | the state of that index could not be read; try again later |
 | `qdrant_unready`, `health_timeout`, `metrics_unavailable` | 503 | `/healthz` and `/metrics` only |
