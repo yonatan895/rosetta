@@ -5432,16 +5432,16 @@ def test_answer_completion_usage_400_trims_and_untrimmable_422_without_cooldown(
 
 
 def _stable(value):
-    """A response body without the per-request ids, the creation time and the measured timings."""
+    """A response body without the per-request ids, the creation time and whatever was measured (`*_ms`)."""
     if isinstance(value, dict):
         return {k: _stable(v) for k, v in value.items()
-                if k not in _UNSTABLE_KEYS and not (k == "id" and str(v).startswith("chatcmpl-"))}
+                if k not in _UNSTABLE_KEYS and not k.endswith("_ms") and not (k == "id" and str(v).startswith("chatcmpl-"))}
     if isinstance(value, list):
         return [_stable(v) for v in value]
     return value
 
 
-_UNSTABLE_KEYS = {"request_id", "timing_ms", "created"}
+_UNSTABLE_KEYS = {"request_id", "created"}
 
 
 def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
