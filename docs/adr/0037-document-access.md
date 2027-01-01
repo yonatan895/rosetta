@@ -11,7 +11,7 @@
 
 ## Decisions
 
-Built so far: 1, 2, 3, 5, 6, 8 and the drafts of 7. Except for 1 and 2 they act only once the limit can be switched on.
+Built so far: 1, 2, 3, 5, 6, 7 and 8. Except for 1 and 2 they act only once the limit can be switched on.
 
 1. **One reader, no second way** ([`index_door.py`](../../src/rosetta/retrieve/index_door.py)). One module holds the client of Qdrant. Its reader of passages needs a scope and has no default for it. It
    knows the few read methods in use and adds the condition to each and to every nested request; a method, argument or kind of question that it does not know is an error. Its reader of control

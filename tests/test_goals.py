@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from contextlib import suppress
 from dataclasses import asdict
-from itertools import pairwise
+from itertools import chain, combinations, pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +27,7 @@ import httpx2
 import pytest
 
 from rosetta.agent.live_reads import LiveClients, LiveTools
+from rosetta.agent.manual_access import Access
 from rosetta.agent.tool_guidance import Guidance
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.agent.zowe_mcp import ZoweMCPError
@@ -669,7 +670,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
     def with_words(rig: Rig, *kinds: str) -> list[tuple[str, str]]:
         return [(kind, json.dumps(body)) for kind, body, _ in rig.rows() if kind in kinds]
 
-    async def passages(_query: str) -> list[dict[str, Any]]:
+    async def passages(_query: str, _groups: Collection[str]) -> list[dict[str, Any]]:
         return [{"cite": "BOOK, p. 1", "title": "Book", "heading": "Keys", "text": f"Such as {own}.\nThe end."}]
 
     def played(seed: int) -> Rig:
@@ -1539,6 +1540,35 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
     assert "SYSA: stopped.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
     assert not any(SECRET in one.read_bytes().decode(errors="ignore") for one in tmp_path.glob("goals.db*"))
     assert rig.log.all("task") == []
+
+
+def test_who_may_not_read_a_manual_that_a_task_read_sees_only_its_state_and_no_page_says_why(tmp_path: Path) -> None:
+    """ADR-0037, with a table of its own: each set of groups as the owner, and each as somebody who looks."""
+    granted = {"shelf-one": {"g1", "g3"}, "shelf-two": {"g2"}, "shelf-three": set[str]()}
+    some = [{"ops", *one} for one in chain.from_iterable(combinations(("g1", "g2", "g3", "all"), n) for n in range(5))]
+
+    def reads(groups: Collection[str]) -> set[str]:
+        return {label for label, to in granted.items() if "all" in groups or to & set(groups)}
+
+    async def search(query: str, groups: Collection[str]) -> list[dict[str, Any]]:
+        return [{"cite": f"{label.upper()} p. 1", "title": "A book", "heading": "H", "text": query, "labels": sorted(reads(groups))} for label in reads(groups)]
+
+    def asks(rig: Rig, groups: set[str]) -> tuple[dict[str, Any], str]:
+        found = [rig.order(action, owner=OTHER, groups=tuple(groups), system="SYSA") for action in ("result", "context", "list")]
+        return found[0], json.dumps(found)
+    for n, owner in enumerate(one for one in some if reads(one) and len(one) < 4):
+        rig = Rig(tmp_path / str(n), Script(*PLANS, line(WHOLE, RUN), line(text="Done.")))
+        rig.sources.search = search
+        rig.sources.access = Access(everything=frozenset({"all"}), labels={label: frozenset(to) for label, to in granted.items() if to})
+        assert rig.play(lambda rig, owner=owner: rig.order("new", text=GOAL, system="SYSA", groups=tuple(owner))) == ["passed"]
+        for groups in some:
+            page, whole = asks(rig, groups)
+            assert ("**Tested.**" in said(page)) is ("A book" in whole) is (reads(owner) <= reads(groups)), (owner, groups)
+            assert not [label for label in granted if label in whole]
+        assert texts.MANUALS_GONE in said(rig.order("result", groups=("ops",))) and rig.play(steer("Once more.")) == ["paused"]
+        rows = [row._replace(body={key: held for key, held in row.body.items() if key != "labels"}) if row.kind == "read" else row for row in rig.rows()]
+        rig.log.rows = lambda _task, *kinds, rows=rows: [row for row in rows if not kinds or row.kind in kinds]  # type: ignore[misc]
+        assert all(("A book" in asks(rig, groups)[1]) is ("all" in groups) for groups in some), "a row from before there was a limit"
 
 
 def two_teams(rig: Rig, only: Collection[str] = ("pay", "billing", "audit"), groups: Sequence[str] = ()) -> list[str]:

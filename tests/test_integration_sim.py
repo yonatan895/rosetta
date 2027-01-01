@@ -4336,6 +4336,7 @@ def test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinne
 ACCESS_ALIAS = "sim-access"
 _ACCESS_KEY = "statement_key_0123456789abcdef0123456789"
 _ENTRY_SECRET = "entry-secret_0123456789-abcdefghijklmnop"
+_GOALS_TOKEN = "goals-token_0123456789-abcdefghijklmnop"
 
 
 def _levels(asked: dict):
@@ -4361,6 +4362,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
     from rosetta.agent import app as app_mod
     from rosetta.agent.evidence import encode_reference, parse_reference
     from rosetta.agent.manual_access import NO_MANUALS_LINE, READABLE, Access
+    from rosetta.goals.reads import manuals
     from tests.helpers_openwebui import docs_pipe
     from tests.test_chat_api import _draft_of
     from tests.test_manual_access import READS, READS_NOTHING
@@ -4392,6 +4394,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
         "IDENTIFIER_LOOKUPS_ENABLED": "true", "READ_WHOLE_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true",
         "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_ENTRY_SECRET": _ENTRY_SECRET,
         "REQUEST_DEADLINE_S": "300", "GROUP_STATEMENT_KEY": _ACCESS_KEY, "SITE_TOOL_AUTHOR_GROUPS": "authors",
+        "GOALS_TOKEN": _GOALS_TOKEN,
     }.items():
         monkeypatch.setenv(key, value)
     # What one request sends to Qdrant and to the model: its thread and the agent's task for it share the context.
@@ -4424,7 +4427,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
             return {mark for mark, (shelf, _) in marks.items() if mark not in unlabelled and (mine is None or labels[shelf] in mine)}
 
         def ask(groups, method, target, body=None):
-            sent_for.set((to_qdrant := [], to_model := []))
+            sent_for.set(([], []))
             content = b"" if body is None else json.dumps(body).encode()
             tag = uuid.uuid4().hex * 2
             answer = client.request(method, target, content=content, headers={
@@ -4432,11 +4435,17 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                 docs_pipe.GROUPS_HEADER: docs_pipe.group_statement(
                     _ACCESS_KEY.encode(), {"groups": [*groups, "authors"]}, target if method == "POST" or "?" in target else f"{target}?",
                     tag, content, now=time.time(), nonce=uuid.uuid4().hex)})
-            said = (answer.text + "".join(to_model)).lower()
+            judged(groups, target, content.decode(), answer.text)
+            played.append((method, urlsplit(target).path.partition("ep1.")[0]))
+            return answer
+
+        def judged(groups, target, body, answered):
+            to_qdrant, to_model = sent_for.get()
+            said = (answered + "".join(to_model)).lower()
             assert "indexed manuals" not in said
             given.update(mark for mark in marks if mark in "".join(to_model).lower())
             for mark in marks.keys() - readable(groups, target):
-                assert mark in target + content.decode() or mark not in said, (groups, target, body)
+                assert mark in target + body or mark not in said, (groups, target, body)
             mine = labels_of(groups, target)
             condition = ({"must_not": [{"is_empty": {"key": "access_label"}}]} if mine is None
                          else {"key": "access_label", "match": {"any": sorted(mine)}})
@@ -4449,8 +4458,19 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                 assert what in ("/query/batch", "/query", "/scroll", "/count") and mine != set(), (verb, path)
                 for level in (one for asked in sent.get("searches", [sent]) for one in _levels(asked)):
                     assert condition in (level.get("must") or []), (target, body, sent)
-            played.append((method, urlsplit(target).path.partition("ep1.")[0]))
-            return answer
+
+        async def _searched(groups, query):
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app_mod.app)) as worker:
+                return await manuals(worker, "http://agent", _GOALS_TOKEN)(query, groups)
+
+        def ask_for_a_goal(groups, query):
+            """The documents that the worker of goals gets for a user, which it shows to whoever may read their labels."""
+            sent_for.set(([], []))
+            hits = client.portal.call(_searched, groups, query)
+            judged(groups, "/v1/search", query, json.dumps(hits))
+            found = {hit["doc_id"].lower() for hit in hits}
+            assert all(hit["labels"] == sorted({labels[marks[mark][0]] for mark in found}) for hit in hits)
+            return found
 
         with _served(tmp_path / "tools") as runner:
             monkeypatch.setenv("SITE_TOOLS_URL", str(runner.base_url).rstrip("/"))
@@ -4460,7 +4480,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                 with monkeypatch.context() as limited:
                     limited.setattr(app_mod, "manual_access", Access(everything=frozenset({"All"}), labels={
                         label: frozenset(groups) for label, groups in granted.items()}))
-                    yield ask, readable
+                    yield ask, ask_for_a_goal, readable
 
     def references(ask):
         """One reference for each document, as who sees everything finds them."""
@@ -4470,12 +4490,12 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
         return found
 
     ingest(first, publish=True)
-    with served(first) as (ask, _):
+    with served(first) as (ask, *_):
         earlier = references(ask)
         listed = ask({"All"}, "GET", "/v1/sources?limit=5").json()
         assert len(listed["sources"]) == 5
     ingest(second)
-    with served(second) as (ask, _):
+    with served(second) as (ask, *_):
         current = references(ask)
         assert len(ask({"All"}, "GET", "/v1/sources?limit=200").json()["sources"]) == len(marks)
     orphan = rnd.choice(sorted(marks))
@@ -4486,7 +4506,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
 
     find = ("def run(reads, words):\n    return ' '.join(row['text'] for row in reads.manuals_search(query=words).rows)", ["manuals_search"])
     unknown = parse_reference(current[orphan])
-    with served(second, unlabelled={orphan}) as (ask, readable):
+    with served(second, unlabelled={orphan}) as (ask, ask_for_a_goal, readable):
         nowhere = ask({"All"}, "GET", "/v1/evidence/" + encode_reference(unknown.build_id, str(uuid.uuid4()), unknown.digest))
         unlisted = ask({"g1"}, "GET", "/v1/sources")
         assert (nowhere.status_code, unlisted.status_code) == (404, 404)
@@ -4502,8 +4522,9 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                 assert read.status_code == 200 if mark in open_to else read.content == nowhere.content
             for mark in drawn.sample(sorted(marks), 3):
                 message = marks[mark][1]
-                hits = ask(groups, "POST", "/v1/search", {"query": message}).json()["hits"]
-                assert ({hit["doc_id"].lower() for hit in hits} >= {mark}) is (mark in open_to)
+                hits = (found := ask(groups, "POST", "/v1/search", {"query": message}).json())["hits"]
+                assert "labels" not in found
+                assert ({hit["doc_id"].lower() for hit in hits} >= {mark}) is (mark in ask_for_a_goal(groups, message)) is (mark in open_to)
                 for question, mode in ((f"What does {message} mean?", "research_mode"),
                                        (f"Which volume does {mark} name when the storage pool is full?", "tool_research"),
                                        (f"Write JCL for the storage pool after {message}", "research_mode")):

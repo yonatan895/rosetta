@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
@@ -170,7 +170,7 @@ class Honest(Script):
         return replace(reply, prompt_tokens=tokens)
 
 
-async def search(query: str) -> Sequence[Mapping[str, Any]]:
+async def search(query: str, groups: Collection[str] = ()) -> Sequence[Mapping[str, Any]]:
     await asyncio.sleep(0)  # as one that is far away: others go on meanwhile
     if query == "nothing":
         raise Refused(texts.NO_MANUALS)

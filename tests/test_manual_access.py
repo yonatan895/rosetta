@@ -3,6 +3,7 @@
 No setting makes the limit; `limit` puts it into the running app. That the limit then holds for every stored text is
 shown on a real Qdrant in test_integration_sim.py."""
 
+import json
 import re
 import time
 
@@ -10,12 +11,13 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent.manual_access import NO_MANUALS_LINE, Access
-from rosetta.agent.user_groups import GroupStatements, UserGroups
+from rosetta.agent.user_groups import HEADER, GroupStatements, UserGroups, statement
 from rosetta.retrieve.index_door import Scope
 from tests.helpers_agent_local import agent_client
 from tests.helpers_openwebui import docs_pipe
 
 KEY = "statement_key_0123456789abcdef0123456789"
+TOKEN = "goals-token_0123456789abcdef0123456789"
 ACCESS = Access(everything=frozenset({"All"}), labels={
     "everyone": frozenset({"Operators", "Storage"}), "storage": frozenset({"Storage"})})
 CHAT = {"messages": [{"role": "user", "content": "What does IEA500I mean?"}]}
@@ -112,6 +114,20 @@ def test_a_statement_serves_one_request_with_its_arguments(limit, monkeypatch):
     sent = {"content-type": "application/json", **signed("/v1/search", body)}
     assert limit.post("/v1/search", content=body + b" ", headers=sent).status_code == 403
     assert limit.post("/v1/search", content=body, headers=sent).status_code != 403
+
+
+def test_the_token_of_the_worker_of_goals_proves_groups_for_its_search_and_for_no_other_route(limit, monkeypatch):
+    monkeypatch.setattr(app_mod, "group_statements", GroupStatements(KEY))
+    monkeypatch.setattr(app_mod, "goal_statements", GroupStatements(TOKEN))
+    answers = {}
+    for (method, path), body in READS.items():
+        content = b"" if body is None else json.dumps(body).encode()
+        target = path.replace("{reference}", "ep1.AAAA") + ("?" if method == "GET" else "")
+        for key in (TOKEN, KEY):
+            answers[path, key] = limit.request(method, target.rstrip("?"), content=content, headers={
+                "content-type": "application/json", HEADER.decode(): statement(key.encode(), ["All"], target, content)})
+    refused = {(path, key) for (path, key), answer in answers.items() if answer.json().get("code") == "rights_unproven"}
+    assert refused == {(path, TOKEN) for _, path in READS if path != "/v1/search"}
 
 
 @pytest.mark.parametrize(("groups", "limited", "labels"), [

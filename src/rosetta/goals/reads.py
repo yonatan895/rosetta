@@ -12,7 +12,7 @@ import contextlib
 import json
 import re
 import sys
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from itertools import chain, zip_longest
@@ -33,6 +33,7 @@ from rosetta.agent.answer_tools import (
 from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabIssue, GitLabObservation, GitLabRows
 from rosetta.agent.live_reads import LiveClients, LiveTools, read_live
 from rosetta.agent.live_state import audit_call, longer_wait
+from rosetta.agent.manual_access import Access
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
 from rosetta.agent.source_result import (
     SourceRead,
@@ -44,6 +45,7 @@ from rosetta.agent.source_result import (
 from rosetta.agent.tool_groups import LIVE_SOURCES, refusal
 from rosetta.agent.tool_guidance import Guidance
 from rosetta.agent.tools import TOOLS, records
+from rosetta.agent.user_groups import HEADER, UserGroups, statement
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
@@ -71,18 +73,27 @@ _ARGUMENT_RE = re.compile(r'"(\w+)": (["\[<{])')
 _KINDS = {'"': "string", "[": "array", "<": "integer", "{": "object"}
 
 type Hits = Sequence[Mapping[str, Any]]
-type Search = Callable[[str], Awaitable[Hits]]
+type Search = Callable[[str, Collection[str]], Awaitable[Hits]]
 
 
-def manuals(client: httpx2.AsyncClient, url: str) -> Search:
-    """The search of the agent at `url`, which asks no model."""
-    async def search(query: str) -> Sequence[Mapping[str, Any]]:
+def manuals(client: httpx2.AsyncClient, url: str, key: str | None = None) -> Search:
+    """The search of the agent at `url`, which asks no model. With a `key`, while readers are limited (ADR-0037), it states the groups of the user, and
+    each hit then has the `labels` of the whole answer."""
+    def asked(body: dict[str, Any], groups: Collection[str]) -> dict[str, Any]:
+        if key is None:
+            return {"json": body}
+        content = json.dumps(body).encode()
+        return {"content": content, "headers": {
+            "content-type": "application/json", HEADER.decode(): statement(key.strip().encode(), groups, "/v1/search", content)}}
+
+    async def search(query: str, groups: Collection[str]) -> Hits:
         try:
-            reply = await client.post(f"{url.rstrip('/')}/v1/search", json={"query": query, "limit": PASSAGES + HEADINGS}, timeout=SEARCH_S)
-            hits: Sequence[Mapping[str, Any]] = reply.raise_for_status().json()["hits"]
+            reply = await client.post(f"{url.rstrip('/')}/v1/search", timeout=SEARCH_S, **asked({"query": query, "limit": PASSAGES + HEADINGS}, groups))
+            found = reply.raise_for_status().json()
+            hits: Hits = found["hits"]
+            return hits if key is None else [{**hit, "labels": found["labels"]} for hit in hits]
         except (httpx2.HTTPError, ValueError, KeyError):
             raise Refused(texts.NO_MANUALS) from None
-        return hits
     return search
 
 
@@ -95,6 +106,7 @@ class Sources:
     catalogue: tuple[str, ...]
     search: Search | None
     facts: Mapping[str, Any] | None = None  # what `/healthz` says of the live tools; None while the mode is off
+    access: Access | None = None  # who may read which manuals (ADR-0037); None: everybody reads all
     _places: dict[str, asyncio.Semaphore] = field(default_factory=dict)
 
     def offer(self, tools: LiveTools) -> None:
@@ -122,6 +134,13 @@ class Sources:
         config = self.settings.several_systems()
         there = config.known(system) if config and system else ()
         return frozenset(f"{name} {one}" for one in there) or frozenset([source])
+
+    def all_readable(self, reads: Iterable[Mapping[str, Any]], groups: Collection[str]) -> bool:
+        """Whether a user in these groups may read every manual that these reads found. One from before there was a limit does not say which those were."""
+        if self.access is None:
+            return True
+        may = self.access.scope(UserGroups(frozenset(groups))).labels
+        return may is None or all("labels" in body and may.issuperset(body["labels"]) for body in reads if body["source"] == "manuals")
 
     def offered(self, groups: Collection[str], place: str = "") -> list[str]:
         """The tools that a user in these groups may use now, for a task on the system `place`; none for a user without a group."""
@@ -152,12 +171,12 @@ class Sources:
         return line.removeprefix(f"- {tool}: ").replace(TOOLS[tool].chat_only, "")
 
 
-    async def hits(self, query: str) -> Sequence[Mapping[str, Any]] | None:
-        """What the manuals have for a query, None where it may not be asked."""
+    async def hits(self, query: str, groups: Collection[str]) -> Hits | None:
+        """What the manuals have for a query of a user in these groups, None where it may not be asked."""
         if self.search is None or screen_followup_query(query, set(), self.settings) is not None:
             return None
         async with self.place("manuals"):
-            return await self.search(query)
+            return await self.search(query, groups)
 
 
 def _guide(sources: Sources, tools: Sequence[str], groups: Collection[str], goal: str, place: str) -> Guidance:
@@ -174,13 +193,13 @@ async def first_look(sources: Sources, groups: Collection[str], goal: str, place
     guide = _guide(sources, tools, groups, goal, place)
     if "manuals_search" in tools:
         with contextlib.suppress(Refused):
-            passages, shown = await searched(sources, goal[:FIRST_QUERY_CHARS])
+            passages, shown = await searched(sources, goal[:FIRST_QUERY_CHARS], groups)
     return "\n\n".join(filter(None, [guide.map_section(()), guide.names_section(()), passages])), shown
 
 
-async def searched(sources: Sources, query: str) -> tuple[str, Hits]:
+async def searched(sources: Sources, query: str, groups: Collection[str]) -> tuple[str, Hits]:
     """The best passages of the manuals for a query and the headings of others, for the model; and these passages."""
-    if not (hits := await sources.hits(query)):
+    if not (hits := await sources.hits(query, groups)):
         raise Refused(texts.NOT_SEARCHED if hits is None else texts.NOTHING_FOUND)
     shown, more = hits[:PASSAGES], hits[PASSAGES:]
     headings: dict[str, list[str]] = {}
@@ -241,7 +260,7 @@ class Reads:
             for queries, name, most in [*about, *(((one.text, one.name), one.name, BESIDE) for one in statements)]:
                 fresh = [query for query in dict.fromkeys(queries) if query and query not in asked]
                 asked.update(fresh)
-                ranked = [_best(await self.sources.hits(query) or (), name, most) for query in fresh]
+                ranked = [_best(await self.sources.hits(query, self._groups()) or (), name, most) for query in fresh]
                 shown: dict[str, Mapping[str, Any]] = {}
                 for hit in filter(None, chain.from_iterable(zip_longest(*ranked))):  # the best of both searches first
                     if (passage := _passage(hit)) not in shown and len(passage) <= room:
@@ -266,6 +285,8 @@ class Reads:
     def _found(self, query: str, hits: Hits, call: str, **told: Any) -> None:
         """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself). `call` is no call of the
         model where code looked it up; "" stands beside a run, and `told` then has the lines of the passages."""
+        if self.sources.access is not None:
+            told["labels"] = sorted({label for hit in hits for label in hit["labels"]})
         audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]) if call[1:].isdigit() else 0, degraded=None)
         self._down(call, "manuals_search", "manuals", query, list(dict.fromkeys(map(_book, hits))), passages=list(map(_place, hits)), **told)
 
@@ -273,7 +294,7 @@ class Reads:
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(args) != 1:
             raise Refused(TOOLS["manuals_search"].usage)
-        text, shown = await searched(self.sources, query)
+        text, shown = await searched(self.sources, query, self._groups())
         self._found(query, shown, call)
         return text
 

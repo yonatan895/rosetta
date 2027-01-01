@@ -278,7 +278,7 @@ from rosetta.program_reader.chart import Chart
 from rosetta.program_reader.complete import ARGUMENT as COMPLETE
 from rosetta.program_reader.complete import Complete, within
 from rosetta.qdrant_clients import new_async_qdrant_client
-from rosetta.retrieve.index_door import IndexDoor, Scope
+from rosetta.retrieve.index_door import ACCESS_LABEL, IndexDoor, Scope
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
 from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
@@ -337,6 +337,8 @@ draft_quota = site_drafts.Quota()
 # Checks the docs Pipe's statement of a user's groups (agent/user_groups.py); made in lifespan with
 # its key. Without one no request has groups.
 group_statements: GroupStatements = GroupStatements(None)
+# The same for the worker of goals, which states the groups of a goal's user with the token that both hold, for its search alone.
+goal_statements: GroupStatements = GroupStatements(None)
 # Which passages a user may read (agent/manual_access.py). Nothing sets it: every user may read every document.
 manual_access: Access | None = None
 # Digest of the answer-shaping Settings, fixed in lifespan with them (rosetta.answer_settings).
@@ -1948,7 +1950,7 @@ async def lifespan(_app: FastAPI):
     global settings, http, http_sync, door, embedder, llm, tokenizer, reranker, zowe_mcp
     global splunk_gateway, gitlab_gateway
     global tool_reads_in_flight, site_runner
-    global rerank_health, group_statements, word_fallback
+    global rerank_health, group_statements, goal_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
     global other_models, model_discovery, model_admission, answer_levels, answer_menu
     settings = load_settings()
@@ -2042,6 +2044,7 @@ async def lifespan(_app: FastAPI):
         if site_runner is not None:  # nothing waits for its list
             owned.push_async_callback(_stop_task, asyncio.create_task(site_runner.keep()))
         group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
+        goal_statements = GroupStatements(settings.goals_token)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(caller_key.client_settings(settings))
@@ -3030,7 +3033,9 @@ async def _search_response(req, response, owner):
     request_id = request.state.request_id
     started = owner.started
     _require_query_length(request_id, req.query)
-    scope = await _caller_scope(request)
+    goal = UserGroups(cause="absent") if manual_access is None else goal_statements.of(
+        request.headers.raw, request.url.path, await request.body(), waited_s=time.monotonic() - started)
+    scope = await _caller_scope(request) if goal.cause else _scope_of(request, goal)
     rsc = resources(scope=scope)
     generation = await serving_generation()
     bound = bound_settings(generation, settings)
@@ -3041,6 +3046,9 @@ async def _search_response(req, response, owner):
                 settings=bound, limit=req.limit,
             )
             hits, kind, timings = found.hits, found.kind, found.timings
+            # The worker keeps what a goal has read, and with it the labels: who may read that is asked again whenever somebody looks.
+            labels = None if goal.cause else {(point.payload or {})[ACCESS_LABEL] for point in await rsc.passages.retrieve(
+                bound.qdrant_collection, [hit.chunk_id for hit in hits], with_payload=[ACCESS_LABEL])}
         except Exception as exc:
             refused = _embed_input_refusal(owner, "search", exc)
             if refused is not None:
@@ -3069,7 +3077,7 @@ async def _search_response(req, response, owner):
         response.headers["Server-Timing"] = ", ".join(timing_parts)
     references = await _mint_references(request_id, generation, hits, scope)
     _record_endpoint(request, "search", _answered_outcome(timings), started, query_class=kind, hits=len(hits))
-    return SearchResponse(
+    answer = SearchResponse(
         request_id=request_id,
         query_kind=kind,
         hits=[
@@ -3078,6 +3086,7 @@ async def _search_response(req, response, owner):
         ],
         **limited,
     )
+    return answer if labels is None else JSONResponse({**answer.model_dump(mode="json"), "labels": sorted(labels)})
 
 
 async def v1_where_used(request: Request, req: WhereUsedRequest) -> WhereUsedResponse:
