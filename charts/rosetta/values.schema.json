@@ -1100,6 +1100,11 @@
         "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
       }
     },
+    "manualAccess": {
+      "type": "string",
+      "maxLength": 65536,
+      "description": "Which Open WebUI groups read which manuals, as one line of JSON (docs/deploy.md#manual-access); empty: every user reads every document."
+    },
     "toolResearch": {
       "type": "object",
       "additionalProperties": false,

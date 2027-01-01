@@ -430,7 +430,8 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
            "TOOL_RESEARCH_SPLUNK_URL": f"https://{canary}.invalid",
            "tool_research_splunk_secret": f"{canary}-0123456789abcdef",
            "ZOS_TOOL_GROUPS": canary, "splunk_tool_groups": canary, "GITLAB_TOOL_GROUPS": canary, "SITE_TOOL_GROUPS": canary, "SITE_TOOL_AUTHOR_GROUPS": canary,
-           "GROUP_STATEMENT_KEY": f"{canary}-0123456789abcdef", "PREVIOUS_GROUP_STATEMENT_KEY": f"{canary}-fedcba9876543210"}
+           "GROUP_STATEMENT_KEY": f"{canary}-0123456789abcdef", "PREVIOUS_GROUP_STATEMENT_KEY": f"{canary}-fedcba9876543210",
+           "MANUAL_ACCESS": json.dumps({"everything": [canary]})}
     before = {name: getattr(app_mod, name)
               for name in ("retrieve_search", "build_zowe_mcp", "serving_gate", "SplunkGateway")}
     environ = dict(os.environ)

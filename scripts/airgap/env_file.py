@@ -39,6 +39,7 @@ PROCESS_ENV_ONLY_KEYS: tuple[str, ...] = (
     "GAP_PROMOTE_IDENTITY",
     "GAP_REHEARSAL_INSTALLED_WORKSPACE",
     "GAP_REHEARSAL_KUBE_CONTEXT",
+    "MANUAL_ACCESS_OFF_CONFIRMED",
 )
 # Variables that the tools of these scripts read themselves (skopeo, helm, kubectl, oc, Python, curl).
 _TOOL_VARIABLES = re.compile(

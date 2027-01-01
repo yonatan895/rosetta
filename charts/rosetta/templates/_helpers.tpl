@@ -485,12 +485,36 @@ Arguments: root (the chart context), source (zos, splunk or gitlab), switch (its
 {{- end -}}
 
 {{/*
+Who may read which manuals (docs/deploy.md#manual-access), as the agent and the worker of goals get it; nothing without the site's file.
+Refused here: no signed groups, without which nobody could read, and an Open WebUI admin role that does not see everything.
+*/}}
+{{- define "rosetta.manualAccess" -}}
+{{- with .Values.manualAccess -}}
+{{- if not (and (include "rosetta.openwebuiEnabled" $) ($.Values.groupStatement | default dict).secretName) -}}
+{{- fail "manualAccess needs openwebui.enabled and groupStatement.secretName: the agent takes a user's groups only when Open WebUI signs them, and without them nobody could read a manual" -}}
+{{- end -}}
+{{- $everything := (fromJson .).everything -}}
+{{- range $role := splitList "," (toString (($.Values.openwebui.oidc | default dict).adminRoles | default "")) -}}
+{{- if and (trim $role) (not (has (trim $role) $everything)) -}}
+{{- fail "manualAccess refused: every role in openwebui.oidc.adminRoles must be listed under everything, because an Open WebUI admin can put themselves into any group; names are not shown (docs/deploy.md#manual-access)" -}}
+{{- end -}}
+{{- end -}}
+{{- . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether a live source is on for only part of the people who may sign in: a sign-in role that is
 not among the source's groups. Their chats may hold live text, so no chat is shared then: the two
 sharing values are refused, and the proxy refuses the share routes, for links made earlier too.
+So they are while a file says who may read which manuals: a chat holds passages of them.
 */}}
 {{- define "rosetta.liveSourceForSome" -}}
 {{- if .Values.openwebui.enabled -}}
+{{- $manuals := include "rosetta.manualAccess" . -}}
+{{- if and $manuals (or .Values.openwebui.chats.share .Values.openwebui.chats.shareWithAllUsers) -}}
+{{- fail "openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while manualAccess says who may read which manuals: a shared chat would show passages to people who may not read them (docs/deploy.md#manual-access)" -}}
+{{- end -}}
 {{- $sources := dict "zos" (dict "on" (include "rosetta.zosReadEnabled" .) "switch" "zosRead.enabled") "splunk" (dict "on" (include "rosetta.splunkGatewayEnabled" .) "switch" "teamTools.splunk.enabled") "gitlab" (dict "on" (include "rosetta.gitlabGatewayEnabled" .) "switch" "teamTools.gitlab.enabled") -}}
 {{- $some := false -}}
 {{- range $source, $s := $sources -}}
@@ -501,7 +525,7 @@ sharing values are refused, and the proxy refuses the share routes, for links ma
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if $some -}}
+{{- if or $some $manuals -}}
 {{- if or .Values.openwebui.chats.share .Values.openwebui.chats.shareWithAllUsers -}}
 {{- fail "openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while a live source (z/OS, Splunk or GitLab) is on for only some of the people who may sign in: a shared chat would show live text to people outside the source's groups (docs/deploy.md#tool-groups)" -}}
 {{- end -}}

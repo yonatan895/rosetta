@@ -81,8 +81,8 @@ program, configuration and format that was tested.
 - No decision means refusal. Before the answer leaves, the policy version is asked again; a change decides the request anew. Bytes that
   were sent cannot be taken back.
 - Denied and unknown look the same to the caller. Logs hold fixed codes, ids and counts, never text, tokens or upstream bodies.
-- Rights per source need an approved mapping first. Today's mode is `SharedCorpusAccess`: who reaches the Service may read every
-  source and list every title.
+- Rights per source need an approved mapping first. Without [`MANUAL_ACCESS_FILE`](deploy.md#manual-access) the mode is `SharedCorpusAccess`: who
+  reaches the Service may read every source and list every title. With it see [ADR-0037](adr/0037-document-access.md).
 
 ## Public use-case boundary and compatibility
 

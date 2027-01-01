@@ -1,7 +1,7 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """Which passages the user behind a request may read (docs/adr/0037-document-access.md).
 
-No setting makes an `Access`: every user may read every document, and only tests see what stands here at work.
+The site's file makes an `Access` (docs/deploy.md#manual-access). Without one every user may read every document.
 
 A user whose groups were not proven and a proven user who may read nothing are two outcomes: the first is the exception
 `RightsUnproven`, which ends the request, the second a `Scope` without labels, which answers from nothing."""
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from rosetta.agent.user_groups import UserGroups
+from rosetta.manual_access_file import load_json
 from rosetta.retrieve.index_door import Scope
 
 # Where an absence is claimed while readers are limited: for everybody alike, so no text says that something was left out.
@@ -43,6 +44,14 @@ class Access:
     # These read every label, also one that `labels` does not name.
     everything: frozenset[str] = field(repr=False)
     labels: Mapping[str, frozenset[str]] = field(repr=False)
+
+    @classmethod
+    def of(cls, text: str) -> Access | None:
+        """Of `Settings.manual_access`; None while it is empty, and so nobody limited."""
+        if not text:
+            return None
+        held = load_json(text)
+        return cls(everything=frozenset(held["everything"]), labels={label: frozenset(groups) for label, groups in held["labels"].items()})
 
     def scope(self, found: UserGroups) -> Scope:
         if found.cause is not None:

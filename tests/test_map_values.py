@@ -2654,6 +2654,27 @@ def test_group_names_reach_the_values_file_and_the_agent_exactly(monkeypatch, ma
 
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_who_may_read_the_manuals_reaches_the_agent_as_written_or_nothing_is_rendered(monkeypatch, mapper_env, tmp_path):
+    """The JSON that common.sh made of the site's file. It alone turns the signed groups on."""
+    _owui_env(monkeypatch, tmp_path, OPENWEBUI_OIDC_ADMIN_ROLES=_DIRECTORY_GROUPS[0], MANUAL_ACCESS_FILE="manual-access.yaml")
+    def text(everything):
+        return json.dumps({"everything": everything, "labels": {"team-a": _DIRECTORY_GROUPS}})
+    monkeypatch.setenv("AIRGAP_MANUAL_ACCESS", text(_DIRECTORY_GROUPS[:2]))
+    r, out = mapper_env()
+    assert r.returncode == 0 and load_values(out)["groupStatement"] == {"secretName": "rag-group-statement"}, r.stderr
+    rendered = _helm(out)
+    assert rendered.returncode == 0, rendered.stderr
+    agent = _pod_env(rendered.stdout, "rag-agent")
+    assert agent["MANUAL_ACCESS"] == text(_DIRECTORY_GROUPS[:2]) and "GROUP_STATEMENT_KEY" in agent
+    for everything, front_end, says in ((_DIRECTORY_GROUPS[1:], "true", "every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed under everything"),
+                                        (_DIRECTORY_GROUPS, "false", "MANUAL_ACCESS_FILE needs OPENWEBUI_ENABLED=true")):
+        monkeypatch.setenv("AIRGAP_MANUAL_ACCESS", text(everything))
+        monkeypatch.setenv("OPENWEBUI_ENABLED", front_end)
+        r, out = mapper_env()
+        assert r.returncode != 0 and not out.exists() and says in r.stderr and "CORP" not in r.stderr, r.stderr
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
 def test_department_keys_alone_turn_the_group_statement_on(monkeypatch, mapper_env, tmp_path):
     """No live source is on: both pods still hold the statement's key, and the agent gets the mapping
     as written. The switch alone needs no group."""

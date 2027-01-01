@@ -4361,8 +4361,9 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.evidence import encode_reference, parse_reference
-    from rosetta.agent.manual_access import NO_MANUALS_LINE, READABLE, Access
-    from rosetta.goals.reads import manuals
+    from rosetta.agent.manual_access import NO_MANUALS_LINE, READABLE
+    from rosetta.goals import service as goals_service
+    from rosetta.tools.signed import signed
     from tests.helpers_openwebui import docs_pipe
     from tests.test_chat_api import _draft_of
     from tests.test_manual_access import READS, READS_NOTHING
@@ -4380,6 +4381,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                 f"and {' '.join(rnd.choices(['volume', 'queue', 'initiator', 'catalog', 'spool'], k=40))}.\n\n" for part in range(3)),
             encoding="utf-8")
     granted = {"everyone": {"g1", "g2", "g3"}, "team-a": {"g2"}, "team-b": {"g1", "g3"}}  # nobody is granted team-c
+    table = json.dumps({"everything": ["All"], "labels": {label: sorted(groups) for label, groups in granted.items()}})
     first = dict(zip(shelves, ("everyone", "team-a", "team-b", "team-c"), strict=True))
     second = dict(zip(shelves, ("team-a", "team-c", "everyone", "team-b"), strict=True))
 
@@ -4394,7 +4396,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
         "IDENTIFIER_LOOKUPS_ENABLED": "true", "READ_WHOLE_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true",
         "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_ENTRY_SECRET": _ENTRY_SECRET,
         "REQUEST_DEADLINE_S": "300", "GROUP_STATEMENT_KEY": _ACCESS_KEY, "SITE_TOOL_AUTHOR_GROUPS": "authors",
-        "GOALS_TOKEN": _GOALS_TOKEN,
+        "GOALS_TOKEN": _GOALS_TOKEN, "GOALS_SEARCH_URL": "http://agent", "MANUAL_ACCESS": table,
     }.items():
         monkeypatch.setenv(key, value)
     # What one request sends to Qdrant and to the model: its thread and the agent's task for it share the context.
@@ -4460,8 +4462,10 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                     assert condition in (level.get("must") or []), (target, body, sent)
 
         async def _searched(groups, query):
-            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app_mod.app)) as worker:
-                return await manuals(worker, "http://agent", _GOALS_TOKEN)(query, groups)
+            async with (httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app_mod.app)) as worker,
+                        goals_service.reading(app_mod.settings, worker) as sources):
+                assert sources.access == app_mod.manual_access and sources.search
+                return await sources.search(query, groups)
 
         def ask_for_a_goal(groups, query):
             """The documents that the worker of goals gets for a user, which it shows to whoever may read their labels."""
@@ -4477,10 +4481,12 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
             with _agent(monkeypatch, qdrant_url, mock_url, ACCESS_ALIAS) as client:
                 assert {(method, route.path) for route in app_mod.app.routes for method in route.methods - {"HEAD"}} == (
                     READS.keys() | READS_NOTHING)
-                with monkeypatch.context() as limited:
-                    limited.setattr(app_mod, "manual_access", Access(everything=frozenset({"All"}), labels={
-                        label: frozenset(groups) for label, groups in granted.items()}))
-                    yield ask, ask_for_a_goal, readable
+                for mark, (_, message) in marks.items():  # what the smoke and the runbook's checks send
+                    for group in (None, "g1"):
+                        content, headers = signed("http://agent/v1/search", {"query": message}, group=group)
+                        hits = client.post("/v1/search", content=content, headers=headers).json()["hits"]
+                        assert (mark in {hit["doc_id"].lower() for hit in hits}) is (mark in readable({group or "All"}))
+                yield ask, ask_for_a_goal, readable
 
     def references(ask):
         """One reference for each document, as who sees everything finds them."""
@@ -4499,7 +4505,6 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
         current = references(ask)
         assert len(ask({"All"}, "GET", "/v1/sources?limit=200").json()["sources"]) == len(marks)
     # Going back to the build before opens the shelf that everybody read there, and the one that the second group did.
-    table = json.dumps({"everything": ["All"], "labels": {label: sorted(groups) for label, groups in granted.items()}})
     back = ("rollback", "--to", before, "--access", table)
     refused, now = _layout_run(qdrant_url, *back, alias=ACCESS_ALIAS), _alias_target(qdrant_url, ACCESS_ALIAS)
     assert refused.returncode == 4 and ": 3 with the label everyone, 3 with the label team-a. Nothing changed." in refused.stderr
@@ -4509,6 +4514,11 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
     writer.delete_payload(ACCESS_ALIAS, ["access_label"], points=models.Filter(must=[
         models.FieldCondition(key="text", match=models.MatchPhrase(phrase=orphan))]), wait=True)
     writer.close()
+    # What the operator's table is made of.
+    of_label = {label: sorted(mark for mark, (shelf, _) in marks.items() if second[shelf] == label and mark != orphan) for label in second.values()}
+    counted, one = (_layout_run(qdrant_url, "labels", *more, alias=ACCESS_ALIAS).stdout.partition(" ") for more in ((), ("--label", "team-c")))
+    assert (counted[0], json.loads(counted[2])) == ("LABELS", {**{label: len(ones) for label, ones in of_label.items()}, "": 1})
+    assert (one[0], [name.lower() for name in json.loads(one[2])]) == ("DOCUMENTS", of_label["team-c"])
 
     find = ("def run(reads, words):\n    return ' '.join(row['text'] for row in reads.manuals_search(query=words).rows)", ["manuals_search"])
     unknown = parse_reference(current[orphan])

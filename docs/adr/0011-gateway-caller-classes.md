@@ -109,7 +109,7 @@ Every standing credential of the product, judged by D1.
 | Credential | Judged as | What it reaches, and on what condition |
 |---|---|---|
 | E1. Splunk token | named exception | [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) |
-| E2. Read-only key of the vector store | named exception | the manuals; every user may read every manual. Accepted 2027-01-01: a limit by group comes with [ADR-0037](0037-document-access.md). The key will still reach everything, and the agent is what limits a user. Until its switch exists, the first sentence holds |
+| E2. Read-only key of the vector store | named exception | the manuals; every user may read every manual, unless the site limits it by group (accepted 2027-01-01, [ADR-0037](0037-document-access.md)). The key reaches everything all the same, and the agent is what limits a user |
 | E3. z/OS user | named exception, pilot | [ADR-0012](0012-zos-dataset-read-pilot.md). Without it a shared z/OS user does not qualify, because rights on the mainframe differ for each user |
 | E4. GitLab token | named exception | [ADR-0014](0014-gitlab-team-token-gateway.md) |
 | Bearer secrets of the two gateways | a caller's credential, named exceptions | ADR-0014 B1, ADR-0015 B2. Gone without Team models (accepted 2026-12-28) |

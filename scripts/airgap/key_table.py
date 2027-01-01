@@ -907,6 +907,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="interlock",
     ),
     OperatorKey(
+        "MANUAL_ACCESS_FILE", _SEC_OWUI, "str", "",
+        "Name of the manual-access*.yaml file beside the operator file: which Open WebUI groups read which documents (docs/deploy.md#manual-access). Unset, every user reads every document.",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="interlock",
+    ),
+    OperatorKey(
         "OPENWEBUI_RATINGS_ENABLED", _SEC_OWUI, "bool", None,
         "Enable thumbs up/down answer ratings in Open WebUI (unset follows FEEDBACK_ENABLED).",
         _EX_MAP, helm_path="openwebui.ratings.enabled",

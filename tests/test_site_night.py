@@ -1194,6 +1194,8 @@ SERVING_SWITCHES = {
                       "SITE_TOOL_GROUPS": "ops", "SITE_TOOL_AUTHOR_GROUPS": "ops"},
     # The models after the first: the night asks the first, and a start counts one call.
     "models": {"LLM_MODELS": '{"keys": [], "models": [{"id": "small", "label": "Small", "settings": {}}]}'},
+    # Without the key of the signed groups, which the night has not, an agent with the limit does not start.
+    "manual_access": {"MANUAL_ACCESS": '{"everything": ["docs-admins"], "labels": {}}'},
 }
 SERVING_BASE = {"ANSWER_HIT_LIMIT": "20", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
                 "SITE_EVAL_ROWS": "200", "PATH": os.environ.get("PATH", "")}

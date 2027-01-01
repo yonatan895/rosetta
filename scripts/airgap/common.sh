@@ -176,6 +176,7 @@ LLM_THINKING_RESERVE_TOKENS_SIMPLE
 LLM_TOKEN_COUNT_SOURCE
 LLM_TOOLS
 LONG_ANSWER_CHECK_PASSED
+MANUAL_ACCESS_FILE
 METRICS_ENABLED
 NAMESPACE
 NAME_SWEEP_ENABLED
@@ -397,12 +398,13 @@ ZOWE_MCP_TIMEOUT_S
 "
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
 _RETIRED_ENV_KEYS="AGENT_ROUTE ANSWER_CUT_OFF_LINE_ENABLED ARGOCD_PROJECT CHAT_CONDENSE_ENABLED GITLAB_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_AUTH_MODE GITLAB_GATEWAY_IDP_EGRESS_CIDRS GITLAB_GATEWAY_IDP_EGRESS_PORT INGEST_ALIAS_PUBLISH JAEGER_ENABLED JAEGER_QUERY_URL NAME_SWEEP_MAX_PAGES OPENSHIFT_NAMESPACE QDRANT_STORAGE_SIZE QDRANT_TAG QUERY_HEBREW_VARIANT_MAX_TERMS REGISTRY_INTERNAL SPLUNK_GATEWAY_APPROVED_ROLES SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID UI_ENABLED VLLM_BASE_URL ZOS_READ_APPROVED_ROLES"
-# Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
+# Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, MANUAL_ACCESS_OFF_CONFIRMED, gap stage
 # declarations): the operator file travels to the gap and is copied between
 # workspaces, so their process values are captured readonly here and restored
 # after it is read; the file's own assignments are discarded.
 readonly _CI_REHEARSAL_PROCESS_ENV="${CI_REHEARSAL:-}"
 readonly _AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV="${AIRGAP_UNVERIFIED_CHECKOUT:-}"
+readonly _MANUAL_ACCESS_OFF_CONFIRMED_PROCESS_ENV="${MANUAL_ACCESS_OFF_CONFIRMED:-}"
 readonly _GAP_PROMOTE_IDENTITY_PROCESS_ENV="${GAP_PROMOTE_IDENTITY:-}"
 readonly _GAP_REHEARSAL_INSTALLED_WORKSPACE_PROCESS_ENV="${GAP_REHEARSAL_INSTALLED_WORKSPACE:-}"
 readonly _GAP_REHEARSAL_KUBE_CONTEXT_PROCESS_ENV="${GAP_REHEARSAL_KUBE_CONTEXT:-}"
@@ -455,6 +457,7 @@ done
 unset _k _cli_saved_keys OPERATOR_ENV_KEYS
 CI_REHEARSAL=$_CI_REHEARSAL_PROCESS_ENV
 AIRGAP_UNVERIFIED_CHECKOUT=$_AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV
+MANUAL_ACCESS_OFF_CONFIRMED=$_MANUAL_ACCESS_OFF_CONFIRMED_PROCESS_ENV
 # Gap stage declarations: only process-env values survive and stay exported
 # (stages run as children, so `export GAP_...=` in airgap.env would declare
 # one).
@@ -1546,6 +1549,39 @@ check_gateway_ca() {
     unset _ca_bundle
 }
 
+# Who may read which manuals (docs/deploy.md#manual-access): AIRGAP_MANUAL_ACCESS is the checked file as one line of JSON, or empty
+# without the key. A file that would not count is refused: nobody would see that everybody reads everything.
+resolve_manual_access() {
+    AIRGAP_MANUAL_ACCESS=""
+    case $_AIRGAP_ENV_FILE in */*) _beside=${_AIRGAP_ENV_FILE%/*}/ ;; *) _beside="" ;; esac
+    case "${MANUAL_ACCESS_FILE:-}" in
+        "") { [ ! -e "${_beside}manual-access.yaml" ] && [ ! -L "${_beside}manual-access.yaml" ]; } ||
+            die "manual-access.yaml is beside the operator file but MANUAL_ACCESS_FILE is not set, so every user would read every document: set MANUAL_ACCESS_FILE=manual-access.yaml in the operator file, or move the file away" ;;
+        *[!A-Za-z0-9._-]*) _beside="" ;;
+        manual-access*.yaml) AIRGAP_MANUAL_ACCESS=$(python3 -I -B src/rosetta/manual_access_file.py "$_beside$MANUAL_ACCESS_FILE") || exit 1 ;;
+        *) ;;
+    esac
+    [ -z "${MANUAL_ACCESS_FILE:-}" ] || [ -n "$AIRGAP_MANUAL_ACCESS" ] ||
+        die "MANUAL_ACCESS_FILE must be the name of a manual-access*.yaml file beside the operator file, not a path"
+    unset _beside
+}
+
+# What the serving index and Open WebUI have beside that file (docs/deploy.md#manual-access-table); $1 = a label, whose
+# documents are then listed by name. Read only, and nothing while the key is unset.
+show_manual_access() {
+    [ -n "${MANUAL_ACCESS_FILE:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    resolve_manual_access
+    _ma_rc=0
+    _ma_said=$(printf '\n' | layout_exec labels --collection "$LEGACY_COLLECTION" ${1:+"--label=$1"} 2>&1) || _ma_rc=$?
+    [ "$_ma_rc" -ne 4 ] || die "$(printf '%s\n' "$_ma_said" | sed -n 's/^FAIL: //p')"
+    _ma_groups=$($KC -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 -I -c '
+import json, sqlite3
+db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True, timeout=10)
+print("GROUPS", json.dumps([name for (name,) in db.execute("SELECT name FROM \"group\"")]))' 2>/dev/null) || _ma_groups=""
+    printf '%s\n%s\n' "$_ma_said" "$_ma_groups" | python3 -I -B scripts/airgap/manual_access_table.py "$AIRGAP_MANUAL_ACCESS" || exit 1
+    unset _ma_rc _ma_said _ma_groups
+}
+
 # One generated-values boundary (deploy, ingest, generations): the mapper reads only
 # declared non-secret inputs; nothing is shell-templated into Kubernetes YAML.
 map_app_values() {
@@ -1587,8 +1623,10 @@ map_app_values() {
             die "DECOMPILER_PROFILE: no file decompiler-profile*.json beside the operator file can be used (docs/deploy.md#decompiler)"
         unset _beside
     fi
+    AIRGAP_MANUAL_ACCESS=""
+    [ -z "$_agent_render" ] || resolve_manual_access
     unset _agent_render
-    export AIRGAP_SITE_MAP AIRGAP_DECOMPILER_PROFILE
+    export AIRGAP_SITE_MAP AIRGAP_MANUAL_ACCESS AIRGAP_DECOMPILER_PROFILE
     python3 -I -B scripts/airgap/map_values.py "$@"
 }
 
@@ -1964,7 +2002,7 @@ secret_values_equal() {
 
 # What decides by the user's groups: a key here that is neither empty nor false needs the signed
 # statement. model_config.py GROUP_STATEMENT_USERS is the same list (a test compares them).
-GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED DEPARTMENT_KEY_GROUPS SITE_TOOL_AUTHOR_GROUPS"
+GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED DEPARTMENT_KEY_GROUPS SITE_TOOL_AUTHOR_GROUPS MANUAL_ACCESS_FILE"
 group_statement_user() {
     for _gs_user in $GROUP_STATEMENT_USERS; do
         eval "case \"\${$_gs_user:-false}\" in false) ;; *) echo $_gs_user; return 0 ;; esac"

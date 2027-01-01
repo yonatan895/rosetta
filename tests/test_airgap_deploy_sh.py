@@ -4676,6 +4676,15 @@ def _foreign_owner(tree):
                                                annotations={"meta.helm.sh/release-name": "other"})),)
 
 
+def _a_limit_that_runs(tree):
+    """A release of ours whose agent limits who may read which manuals."""
+    path = Path(_live_inventory(tree, [("apps/v1", "Deployment", "rag-agent")]))
+    held = json.loads(path.read_text())
+    held["items"][0]["spec"] = {"template": {"spec": {"containers": [{"name": "agent", "env": [{"name": "MANUAL_ACCESS", "value": "{}"}]}]}}}
+    path.write_text(json.dumps(held, indent=4))
+    return (("OWNERSHIP_FILE", str(path)),)
+
+
 def _idp_ca_with_a_key(tree):
     path = tree[0] / "idp-ca.pem"
     path.write_text("-----BEGIN PRIVATE KEY-----\nU1lOVEhFVElD\n-----END PRIVATE KEY-----\n")
@@ -4710,6 +4719,7 @@ _PARITY_CASES = {
                                                                                    port="https")))),
                            "Route shortcut exposes a protected Service"),
     "app-ownership": (_foreign_owner, "ownership preflight refused"),
+    "who-may-read-which-manuals-lost": (_a_limit_that_runs, "E_MANUAL_ACCESS_OFF: the running agent limits who may read which manuals"),
     "disabled-servicemonitor-unreadable": (lambda t: (("SM_READ", "fail"),),
                                            "cannot read disabled ServiceMonitor rag-agent (unexpected client error)"),
     "qdrant-volume-size": (lambda t: _live_statefulset(t, data="40Gi", snapshots="60Gi"), "QDRANT_DATA_SIZE"),
@@ -4752,6 +4762,16 @@ def test_validate_refuses_what_the_deploy_preflight_refuses(tree, case):
     for secret in ("Short1!", b64("Short1!"), "U1lOVEhFVElD", GROUP_STATEMENT, SPLUNK_TOKEN, GITLAB_TOKEN,
                    "short-statement-7731", "10.0.0.1"):
         assert secret not in validated.stdout + validated.stderr + deployed.stdout + deployed.stderr
+
+
+def test_the_limit_on_the_manuals_ends_only_with_a_word_before_the_command(tree):
+    """A confirmation that stays in the operator file would hold for every later deploy too."""
+    settings = tree[0] / "site.env"
+    settings.write_text("MANUAL_ACCESS_OFF_CONFIRMED=true\n")
+    runs = _a_limit_that_runs(tree)
+    assert "E_MANUAL_ACCESS_OFF" in _cluster_state(tree, *runs, ("AIRGAP_ENV", str(settings))).stderr
+    meant = _cluster_state(tree, *runs, ("MANUAL_ACCESS_OFF_CONFIRMED", "true"))
+    assert meant.returncode == 0, meant.stderr
 
 
 def test_validate_passes_what_deploy_accepts_and_never_touches_dist(tree):

@@ -27,6 +27,9 @@ from tests.helpers_airgap import (
 # scripts/trace_arrival.py (shipped in the agent image) runs, so query, auth and exit mapping are real.
 POD = rf"""#!/bin/sh
 case "$*" in
+    *' get pods '*) echo pod/rag-agent-1; exit 0 ;;
+    *' deploy/rag-openwebui '*' date +%s') date +%s; exit 0 ;;
+    *' date +%s') echo $(($(date +%s) + ${{AHEAD:-0}})); exit 0 ;;
     *' /app/scripts/trace_arrival.py '*)
         while [ "$1" != /app/scripts/trace_arrival.py ]; do shift; done
         shift
@@ -96,6 +99,12 @@ def test_smoke_clean_skip_on_empty_collection(smoke_tree):
     assert "SKIP: nothing ingested yet" in r.stdout
     assert "INFRASTRUCTURE READY (Corpus not yet ingested)" in r.stdout
     assert "Tracing:       SKIPPED (nothing ingested — no request traced yet)" in r.stdout
+
+
+def test_the_clocks_are_compared_only_while_rights_rest_on_them(smoke_tree):
+    for ahead, limited, refused in (("-40", "", False), ("10", "manual-access.yaml", False), ("-40", "manual-access.yaml", True)):
+        r = _run_smoke(smoke_tree, AHEAD=ahead, MANUAL_ACCESS_FILE=limited)
+        assert ((r.returncode != 0), "E_CLOCKS: the clocks of Open WebUI and of pod/rag-agent-1" in r.stderr) == (refused, refused), r.stderr
 
 
 def test_smoke_fails_on_search_error(smoke_tree):

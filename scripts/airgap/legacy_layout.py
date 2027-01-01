@@ -21,6 +21,8 @@ under the same rules is held to them too: embedding_changed (also printed: `LIVE
 `rollback --to PHYSICAL` re-points the alias at a retained generation it published (going back across
 a rules change: docs/install_and_ops.md "What the re-embed means"). With `--access`, the site's table of
 who may read which label (ADR-0037), it refuses while a document would open, unless `--documents-open-ok`.
+`labels` prints `LABELS {label: documents}` of the live generation, with "" for passages without a label, and with `--label L`
+`DOCUMENTS [id, ...]` of that label.
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
 """
 
@@ -221,31 +223,49 @@ def forward_generations(store: Qdrant, logical: str, rules: str) -> list[str]:
     return sorted(found)
 
 
+def values_of(store: Qdrant, build: str, key: str, **label: object) -> set[str]:
+    """Every value that `key` has in `build`, of the passages that the conditions let through."""
+    hits = store.call("POST", f"/collections/{_q(build)}/facet", {"key": key, "filter": label, "limit": 10_000_000, "exact": True})
+    return {str(hit["value"]) for hit in (hits or {}).get("hits", [])}
+
+
+def labels(store: Qdrant, logical: str, label: str | None) -> str:
+    """The documents of each label in the live generation, or the ids of one label's."""
+    live = store.aliases().get(logical)
+    if live is None:
+        raise Unreadable(f"{logical} has no index yet")
+    schema = (store.call("GET", f"/collections/{_q(live)}") or {}).get("payload_schema") or {}
+    if "access_label" not in schema:
+        raise Refusal(f"E_MANUAL_ACCESS_OLD_INDEX: {live} was built by a release without access labels, so nobody could read a document "
+                      "of it. Run an ordinary ingest of this release first, then set MANUAL_ACCESS_FILE")
+    if label is not None:
+        return "DOCUMENTS " + json.dumps(sorted(values_of(store, live, "doc_id", must=[{"key": "access_label", "match": {"value": label}}])))
+    found = {one: len(values_of(store, live, "doc_id", must=[{"key": "access_label", "match": {"value": one}}]))
+             for one in sorted(values_of(store, live, "access_label"))}
+    return "LABELS " + json.dumps(found | {"": len(values_of(store, live, "doc_id", must=[{"is_empty": {"key": "access_label"}}]))})
+
+
 def opened(store: Qdrant, live: str, target: str, readers: dict[str, set[str]]) -> dict[str, int]:
     """How many documents of each label a group could read in `target` and not in `live`, where the
     document has a stricter label or is no more. `readers` are the groups of each label; a label that
     is not there has none. A document is the same by its bytes, else by its name, and of several with
     one name in `live` the strictest counts."""
-    def found(build: str, key: str, **label: object) -> set[str]:
-        hits = store.call("POST", f"/collections/{_q(build)}/facet", {"key": key, "filter": label, "limit": 10_000_000, "exact": True})
-        return {str(hit["value"]) for hit in (hits or {}).get("hits", [])}
-
     def has(key: str, values: list[str]) -> dict:
         return {"key": key, "match": {"any": values}}
 
     now: dict[str, dict[str, set[str]]] = {"sha256": {}, "doc_id": {}}
     for key, groups_of in now.items():
         for label, groups in readers.items():
-            for one in found(live, key, must=[has("access_label", [label])]):
+            for one in values_of(store, live, key, must=[has("access_label", [label])]):
                 groups_of[one] = groups_of.get(one, groups) & groups
-        groups_of.update({one: set() for one in found(live, key, must_not=[has("access_label", list(readers))])})
+        groups_of.update({one: set() for one in values_of(store, live, key, must_not=[has("access_label", list(readers))])})
     counts = {}
     for label, groups in readers.items():
         of_label = has("access_label", [label])
-        then = found(target, "sha256", must=[of_label])
+        then = values_of(store, target, "sha256", must=[of_label])
         opens = {one for one in then & set(now["sha256"]) if groups - now["sha256"][one]}
         if changed := then - set(now["sha256"]):
-            opens |= {name for name in found(target, "doc_id", must=[of_label, has("sha256", sorted(changed))])
+            opens |= {name for name in values_of(store, target, "doc_id", must=[of_label, has("sha256", sorted(changed))])
                       if groups - now["doc_id"].get(name, set())}
         if opens:
             counts[label] = len(opens)
@@ -269,7 +289,7 @@ def repoint(store: Qdrant, logical: str, target: str, access: dict | None = None
         raise Refusal(refusal)
     if access is not None:
         opens = opened(store, aliases[logical], target, {
-            label: set(groups) - set(access["everything"]) for label, groups in access["labels"].items()})
+            label: set(groups) - set(access["everything"]) for label, groups in access.get("labels", {}).items()})
         if opens and not open_ok:
             raise Refusal(
                 f"E_REPOINT_OPENS: in {target} groups could read documents that are closed to them now or no longer there: "
@@ -291,7 +311,7 @@ def repoint(store: Qdrant, logical: str, target: str, access: dict | None = None
 
 def main(argv: list[str], stdin_key: str) -> int:
     parser = argparse.ArgumentParser(prog="legacy_layout.py")
-    parser.add_argument("command", choices=("check", "rollback"))
+    parser.add_argument("command", choices=("check", "labels", "rollback"))
     parser.add_argument("--collection", required=True)
     parser.add_argument("--rules", default=None)
     parser.add_argument("--embed-model", dest="EMBED_MODEL")
@@ -300,6 +320,7 @@ def main(argv: list[str], stdin_key: str) -> int:
     parser.add_argument("--to", default=None)
     parser.add_argument("--access", type=json.loads, default=None)
     parser.add_argument("--documents-open-ok", action="store_true")
+    parser.add_argument("--label", default=None)
     args = parser.parse_args(argv)
     names = [args.collection] + ([args.to] if args.to is not None else [])
     if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}", name) for name in names):
@@ -316,7 +337,7 @@ def main(argv: list[str], stdin_key: str) -> int:
     if not url:
         print("FAIL: QDRANT_URL is not set in this pod", file=sys.stderr)
         return EXIT_UNREADABLE
-    if args.command == "check":
+    if args.command in ("check", "labels"):
         key = stdin_key or os.environ.get("QDRANT_API_KEY", "")
     else:
         key = stdin_key
@@ -341,6 +362,8 @@ def main(argv: list[str], stdin_key: str) -> int:
                 for forward in forward_generations(store, args.collection, args.rules):
                     print(f"FORWARD {forward}")
             print(f"LAYOUT {code}")
+        elif args.command == "labels":
+            print(labels(store, args.collection, args.label))
         else:
             repoint(store, args.collection, args.to, args.access, args.documents_open_ok)
     except Refusal as exc:

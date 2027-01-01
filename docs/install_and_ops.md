@@ -815,8 +815,8 @@ text files. The converters below run inside the gap on local files, without a ne
   ingest them inside the gap only. Neither they, nor internal documents, nor PDFs made from them go into git, an issue, a
   release or a kit.
 
-**Access labels (optional)** give the documents of a folder a label ([rules](ingest.md#access-labels)). **They protect nothing
-yet:** every user finds and reads every document in the index, so keep one that not everyone may read out of the corpus. The
+**Access labels (optional)** give the documents of a folder a label ([rules](ingest.md#access-labels)). **Alone they protect
+nothing:** until you say [who may read which manuals](deploy.md#manual-access), every user finds and reads every document in the index. The
 file `access-labels.conf` in the corpus root:
 
 ```text
@@ -1209,7 +1209,7 @@ curl -s http://rag-agent.mainframe-rag.svc:8080/healthz
 
 ### 5.2 Agent Endpoints
 
-With these requests you try the agent without Open WebUI. [Fields, streams and error codes](agent.md) are its contract. From a
+With these requests you try the agent without Open WebUI; where [manuals are limited](deploy.md#manual-access-ask), sign them. [Fields, streams and error codes](agent.md) are its contract. From a
 pod of the namespace the address is `http://rag-agent:8080`; from the bastion, forward the port first:
 
 ```bash
@@ -1592,12 +1592,14 @@ Three read-only checks from the bastion. After a switch wait five seconds first:
 ```sh
 oc -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - SITE-DOC-ID <<'EOF'
 import json, os, sys, urllib.parse, urllib.request
+from rosetta.tools.signed import signed
 base = os.environ.get("AGENT", "http://localhost:8080")
 want = sys.argv[1] if len(sys.argv) > 1 else None
 cursor, n = None, 0
 while True:
     q = {"limit": "50"} | ({"cursor": cursor} if cursor else {})
-    with urllib.request.urlopen(base + "/v1/sources?" + urllib.parse.urlencode(q), timeout=30) as r:
+    url = base + "/v1/sources?" + urllib.parse.urlencode(q)
+    with urllib.request.urlopen(urllib.request.Request(url, *signed(url)), timeout=30) as r:
         page = json.load(r)
     if cursor is None:
         print("BUILD", page["build_id"])
@@ -1618,10 +1620,10 @@ tickets.
 ```sh
 oc -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - "a few words" SITE-DOC-ID <<'EOF'
 import json, os, sys, urllib.request
-base = os.environ.get("AGENT", "http://localhost:8080")
+from rosetta.tools.signed import signed
+url = os.environ.get("AGENT", "http://localhost:8080") + "/v1/search"
 words, doc = sys.argv[1], sys.argv[2]
-req = urllib.request.Request(base + "/v1/search", data=json.dumps({"query": words, "limit": 40}).encode(),
-                             headers={"Content-Type": "application/json"})
+req = urllib.request.Request(url, *signed(url, {"query": words, "limit": 40}))
 with urllib.request.urlopen(req, timeout=30) as r:
     hits = json.load(r)["hits"]
 print("HITS", len(hits), "FROM", doc, sum(h["doc_id"] == doc for h in hits))

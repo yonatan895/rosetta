@@ -550,9 +550,8 @@ of the heading the weight they would have in a passage that holds nothing else.
   every replica.
 
 <a id="access-labels"></a>
-**`access_label`** is one label per document, stored so that a later release can limit documents per
-group without a rebuild. **It protects nothing: no search, answer, page read or listing looks at it.
-Keep restricted documents out of the corpus.** The file `access-labels.conf` in the corpus root
+**`access_label`** is one label per document. **It protects nothing until the site says
+[who may read which manuals](deploy.md#manual-access); until then every user may read every document.** The file `access-labels.conf` in the corpus root
 lists folders under a line `[label]`, 1 to 32 characters of `a-z`, `0-9` and `-`
 ([example](install_and_ops.md#adding-documents)). The deepest listed folder decides, and a document
 under none has `everyone`.
@@ -565,8 +564,7 @@ under none has `everyone`.
 - Read back after the seal, before the switch: a passage without its document's label ends the run
   with `an access label did not read back from …; run again`. The same command sets it and embeds
   nothing.
-- A point without the field is older than the field, never open to all. A later filter must refuse
-  it.
+- A point without the field is older than the field, never open to all: with a limit nobody reads it.
 - The run refuses (`access_labels_refused`) where documents would become `everyone` unnoticed: a
   listed folder is missing or holds no document, equal files have two labels, or the file is gone
   while the serving generation holds labels.

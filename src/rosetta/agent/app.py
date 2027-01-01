@@ -339,7 +339,7 @@ draft_quota = site_drafts.Quota()
 group_statements: GroupStatements = GroupStatements(None)
 # The same for the worker of goals, which states the groups of a goal's user with the token that both hold, for its search alone.
 goal_statements: GroupStatements = GroupStatements(None)
-# Which passages a user may read (agent/manual_access.py). Nothing sets it: every user may read every document.
+# Which passages a user may read (agent/manual_access.py); None: every user may read every document.
 manual_access: Access | None = None
 # Digest of the answer-shaping Settings, fixed in lifespan with them (rosetta.answer_settings).
 settings_digest: str | None = None
@@ -1950,7 +1950,7 @@ async def lifespan(_app: FastAPI):
     global settings, http, http_sync, door, embedder, llm, tokenizer, reranker, zowe_mcp
     global splunk_gateway, gitlab_gateway
     global tool_reads_in_flight, site_runner
-    global rerank_health, group_statements, goal_statements, word_fallback
+    global rerank_health, group_statements, goal_statements, manual_access, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
     global other_models, model_discovery, model_admission, answer_levels, answer_menu
     settings = load_settings()
@@ -2045,6 +2045,9 @@ async def lifespan(_app: FastAPI):
             owned.push_async_callback(_stop_task, asyncio.create_task(site_runner.keep()))
         group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         goal_statements = GroupStatements(settings.goals_token)
+        manual_access = Access.of(settings.manual_access)
+        if manual_access is not None and not settings.group_statement_key:
+            raise RuntimeError("MANUAL_ACCESS needs GROUP_STATEMENT_KEY: without the signed groups nobody could read a manual")
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(caller_key.client_settings(settings))

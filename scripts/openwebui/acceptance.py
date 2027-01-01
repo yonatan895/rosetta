@@ -343,12 +343,12 @@ class Acceptance:
     def api_alongside(self, label: str) -> checks.Verdict:
         """/healthz and one direct /v1/chat turn from inside the agent pod; prints statuses and counts only.
         The chat timeout stays under kc's 300 s so a slow turn fails here, not as a killed exec."""
-        body = json.dumps({"messages": [{"role": "user", "content": QUESTION}]})
+        body = {"messages": [{"role": "user", "content": QUESTION}]}
         code = ("import json, urllib.request as u\n"
                 f"base = {AGENT_URL!r}\n"
                 "h = u.urlopen(base + '/healthz', timeout=15)\n"
-                f"q = u.Request(base + '/v1/chat', data={body!r}.encode(), "
-                "headers={'Content-Type': 'application/json'}, method='POST')\n"
+                "from rosetta.tools.signed import signed\n"
+                f"q = u.Request(base + '/v1/chat', *signed(base + '/v1/chat', {body!r}))\n"
                 "r = u.urlopen(q, timeout=240)\n"
                 "b = json.load(r)\n"
                 "c = (b.get('choices') or [{}])[0]\n"

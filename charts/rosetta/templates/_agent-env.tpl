@@ -271,6 +271,11 @@
       name: {{ . }}
       optional: true
 {{- end }}
+{{- with include "rosetta.manualAccess" . }}
+# Who may read which manuals (docs/deploy.md#manual-access), checked on the bastion by the agent's own rules.
+- name: MANUAL_ACCESS
+  value: {{ . | quote }}
+{{- end }}
 {{- if include "rosetta.toolResearchEnabled" . }}
 # Tool-directed research (ADR-0017 D10): the mode and the operator's tool
 # list. The docs Pipe's entry switch comes from the same chart values.

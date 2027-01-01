@@ -2537,6 +2537,73 @@ with a systems file `rag-mcp-ftp-<entry>` for each). Then take the source's tool
 its `*_ENABLED=false` and deploy: with a tool still in the list the deploy is refused, and without this deploy the
 next one would start the source again.
 
+<a id="manual-access"></a>
+## Who may read which manuals
+
+**Off by default: every user may read every document.** `MANUAL_ACCESS_FILE=manual-access.yaml` names a file beside `airgap.env` that
+limits this by group ([ADR-0037](adr/0037-document-access.md)). Each document has one [label](ingest.md#access-labels), from its folder in
+the corpus, and the file gives each label its [groups](#user-group-names):
+
+```yaml
+# group names in single quotes
+everything: ['CORP\rosetta-team']          # every label, also one that is not named below
+labels:
+  shared: ['CORP\operations', 'CORP\team-b']
+  team-b: ['CORP\team-b']
+```
+
+- **What the file does not grant is closed.** A document in no listed folder has the label `everyone`, a name like any other: without a
+  line for it, only `everything` reads the document. [House guidance and approved scripts](#script-places) need a label that every group has.
+- **`everything`** is for operators, and every role of `OPENWEBUI_OIDC_ADMIN_ROLES` must be there, because an admin can join any group.
+- **No proof, no answer.** A user whose groups cannot be [proved](agent.md#user-groups) gets a fixed text, never an answer from fewer
+  manuals. Every other caller of the agent is refused too. [To ask as an operator](#manual-access-ask), sign.
+- **Chats are not shared,** earlier links included. A colleague sees a [goal](#goals) only if they may read each document it used; one
+  from before the switch is seen by `everything` only.
+- **It does not hide** that a word is common (the ranking counts closed passages too), names in the site map and the systems file, or
+  anything from people who reach the keys, the volumes, the stored feedback or the nightly evaluation.
+
+<a id="manual-access-on"></a>**Switch it on:**
+
+1. *Proofs.* Set up the groups and the Secret as for [live tools](#tool-groups), steps 1 and 2. For two weeks count the log lines
+   `"user_groups"` with `refused` of the agent pods. Each would have been a question without an answer: remove the
+   [cause](agent.md#user-groups) first. Where no live tool uses the groups yet, nothing is counted: then start with a file in which every group reads every label.
+2. *Labels.* List the folders in `access-labels.conf` and run an ordinary ingest ([how](install_and_ops.md#adding-documents)).
+3. *File.* Write it, set the key and run `airgap:validate`. It refuses a faulty file and prints the [table](#manual-access-table):
+   correct what it notes.
+4. *Deploy,* then run `airgap:smoke`, which also compares the clocks of Open WebUI and the agent pods. An old agent pod answers without
+   the limit until it has ended, and the deploy waits for that. Let new limited groups sign in only now.
+5. *Ask as each limited group* ([how](#manual-access-ask)), and as `everything`, twenty questions of its people: the open documents must
+   come in about the same order, and no closed one.
+6. *Ask as a person.* A test user of each limited group asks for ten closed documents by title, number and content. Nothing of them may
+   be in an answer, a source or a goal.
+
+<a id="manual-access-table"></a>**Who reads what now:** `sh scripts/airgap/manual_access.sh` prints each label of the serving index with its
+documents and groups, labels that only the file or only the index knows, and groups that Open WebUI does not have or has twice. With a
+label behind it, the command lists that label's documents, because a wrong folder does not show in a number.
+
+<a id="manual-access-ask"></a>**Ask as an operator,** from the agent pod. Without `--as` you read everything:
+
+```sh
+oc -n "$NAMESPACE" exec deploy/rag-agent -- python3 -m rosetta.tools.signed --as 'CORP\team-b' \
+  http://localhost:8080/v1/search '{"query": "a few words"}'
+```
+
+| To change | Do | It counts |
+|---|---|---|
+| who reads a label | change the file, validate, deploy | when the last old agent pod has ended; after a failed rollout the old file still counts |
+| a person's groups | Open WebUI, or the identity provider | from the next question, or the next [sign-in](#user-group-names); a goal at work keeps the old ones for up to 24 hours |
+| a document's label | `access-labels.conf` and an ordinary ingest | from the switch; after `"result": "outdated"` run it once more |
+| one document, at once | no quick way: take the groups of its label out of the file, which closes the whole label | as in the first line |
+
+After you closed a document, delete the goals that read it: they keep the label it had. What a person was shown stays in their chat until the
+[purge](#chats).
+
+<a id="manual-access-off"></a>**Off, and back.** Take the key out and move the file away from `airgap.env`. Then `airgap:validate` and `airgap:deploy` refuse, until you
+run each once with `MANUAL_ACCESS_OFF_CONFIRMED=true` before the command. Then everybody reads everything. [Going back](install_and_ops.md#going-back) to an
+older index refuses (`E_REPOINT_OPENS`) when a document would open to more groups or come back; `--documents-open-ok` accepts that. **An older
+release knows no limit:** before you go back to one, take the limited groups out of `OPENWEBUI_OIDC_ALLOWED_ROLES`, deploy, and wait until their
+sessions have ended.
+
 <a id="one-agent"></a>
 ## One agent: upgrade from a release with Team models (decided 2026-12-27)
 

@@ -1,9 +1,8 @@
 # ADR-0037: A reader of the index gets only what the labels of their groups allow
 
-- **Status:** accepted 2027-01-01 by the maintainer, with the four answers marked below. It is built in steps, and **the limit cannot be switched on yet: no key for it
-  exists, and every user may read every document.** The key comes last, when goals, shared chats, the nightly evaluation and the way back to an older build keep to the limit too. Without the key
-  nothing changes.
-- **Context:** Each stored passage has one [access label](../ingest.md#access-labels) per document, and no read uses it. Everybody who reaches the service can read every document and list
+- **Status:** accepted 2027-01-01 by the maintainer, with the four answers marked below. The limit is off until a site names its file in `MANUAL_ACCESS_FILE` ([runbook](../deploy.md#manual-access)). **Without the key
+  every user may read every document,** and nothing changes.
+- **Context:** Each stored passage has one [access label](../ingest.md#access-labels) per document, and no read used it. Everybody who reaches the service can read every document and list
   every title ([ADR-0011](0011-gateway-caller-classes.md#shared-credentials), E2, which asks for a new decision before any limit by user or group). Groups with fewer rights are to use the same
   index. The agent already checks a signed statement of a user's groups for each chat ([ADR-0017](0017-tool-directed-research.md)).
 - **Decision:** The agent's only way to the stored passages is a reader made for one scope, which adds the scope's label condition to every request, inside Qdrant. A file of the operator
@@ -11,7 +10,7 @@
 
 ## Decisions
 
-Built so far: 1, 2, 3, 5, 6, 7 and 8. Except for 1 and 2 they act only once the limit can be switched on.
+Except for 1 and 2 they act only while the limit is on.
 
 1. **One reader, no second way** ([`index_door.py`](../../src/rosetta/retrieve/index_door.py)). One module holds the client of Qdrant. Its reader of passages needs a scope and has no default for it. It
    knows the few read methods in use and adds the condition to each and to every nested request; a method, argument or kind of question that it does not know is an error. Its reader of control

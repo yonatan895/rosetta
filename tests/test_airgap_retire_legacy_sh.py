@@ -19,6 +19,7 @@ from tests.helpers_airgap import (
     REPO,
     FakeQdrant,
     connected_checkout,
+    copy_repo_files,
     gap_release_anchor,
     gap_release_key,
     make_bin_tree,
@@ -456,3 +457,15 @@ def test_a_recorded_gap_promotion_runs_the_next_retire_legacy_without_the_export
     assert nxt.returncode == 0, nxt.stderr
     assert "(recorded at promotion in dist/gap-promotion.txt)" in nxt.stdout
     assert qdrant.aliases[L] == GEN_B
+
+
+def test_who_may_read_which_manuals_is_asked_before_the_way_back(tree, qdrant):
+    """What opens there is counted on a real Qdrant in test_integration_sim.py; here, that the script hands the site's file on."""
+    copy_repo_files(tree, "src/rosetta/manual_access_file.py", "src/rosetta/site_map.py")
+    (tree / "manual-access.yaml").write_text("everything: [team-a]\n")
+    _two_generations(qdrant)
+    forgotten = _go_back(tree, qdrant)
+    assert forgotten.returncode == 1 and "MANUAL_ACCESS_FILE is not set" in forgotten.stderr and qdrant.ops == []
+    for more in ((), ("--documents-open-ok",)):
+        _go_back(tree, qdrant, *more, MANUAL_ACCESS_FILE="manual-access.yaml")
+        assert _log(tree).splitlines()[-1].endswith(" ".join(('--access {"everything":["team-a"]}', *more)))

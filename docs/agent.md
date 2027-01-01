@@ -283,7 +283,7 @@ have only the class name of the exception; for `internal` the log also has the c
 | `evidence_budget_exceeded` | 413 | the passage is larger than `max_bytes` or `EVIDENCE_MAX_BYTES` |
 | `evidence_timeout`, `sources_timeout` | 504 | the read took longer than `EVIDENCE_TIMEOUT_S` |
 | `upstream_error`, `evidence read failed` or `sources listing failed` | 502 | Qdrant failed during the read |
-| `authentication_required`, `access_unavailable`, `rights_unproven` | 401, 503, 403 | reserved for access rights on the manuals ([ADR-0037](adr/0037-document-access.md)); does not occur while every user may read all manuals |
+| `authentication_required`, `access_unavailable`, `rights_unproven` | 401, 503, 403 | [who may read which manuals](#manual-access); only the last occurs, and none while every user may read all |
 | `name_sweep_index_missing` | 422 | `/v1/where-used` needs a phrase index; the message says how to get it |
 | `name_sweep_index_unreadable` | 503 | the state of that index could not be read; try again later |
 | `qdrant_unready`, `health_timeout`, `metrics_unavailable` | 503 | `/healthz` and `/metrics` only |
@@ -971,6 +971,7 @@ This section is the contract of the read-only client for operators and scripts: 
 - *Address:* `--base-url` or `ROSETTA_URL`; there is no default.
 - *Key:* only from `ROSETTA_API_KEY` or `--api-key-file`, never as an argument, because that would stay in the shell history. It is for a
   proxy with a login in front of the agent, and goes only over https or to the same machine.
+- *Limited manuals:* this client signs no groups, so `search` and `answer` end with exit 4. [Ask from the pod](deploy.md#manual-access-ask).
 - *TLS* is always checked. `--ca-file` is a complete bundle that replaces the usual roots.
 - *Time:* `--timeout` 1 to 600 seconds (health 10, search 60, answer 180). It never tries again and follows no redirect. A response over
   8 MiB is refused.
@@ -2108,7 +2109,7 @@ It is off until the chart value `groupStatement.secretName` names a Secret with 
   the statement, one per line. So it holds for this one call. The user is not named.
 - *A new key without an outage:* move the old value to `statement-key-previous`, set the new one, restart the agent, then Open WebUI, then
   remove the old one.
-- *Rule: no proof, no group.* In every case below the turn goes on as one of a user without groups. The log has `user_groups` with
+- *Rule: no proof, no group.* In every case below the turn goes on as one of a user without groups; where [manuals are limited](#manual-access) it ends. The log has `user_groups` with
   `refused` and the cause, never a name.
 
 | Cause | Meaning |
@@ -2123,13 +2124,21 @@ It is off until the chart value `groupStatement.secretName` names a Secret with 
 | `ambiguous_name` | another group in Open WebUI has the name of one of the user's groups |
 | `too_long` | the header would be over 8,192 characters |
 
+<a id="manual-access"></a>
+### Which manuals the user may read
+
+Off by default: everybody reads every document. With [`MANUAL_ACCESS_FILE`](deploy.md#manual-access) every route that reads the manuals needs
+the signed groups, and gives only passages with a label of theirs ([ADR-0037](adr/0037-document-access.md)). Groups that were not proved: 403
+`rights_unproven`, on which the Pipe asks once more. No group with a label: an answer that says so. An absent name is "not in the manuals you can
+read", for everybody. `/v1/sources` answers only to who reads everything, and only the serving index is read.
+
 <a id="tool-groups"></a>
 ### Which live tools the user may use
 
 Each live source (z/OS, Splunk, GitLab) is open only to members of the Open WebUI groups that its key names (proposed): `ZOS_TOOL_GROUPS`, or `groups` in the [systems file](deploy.md#systems-file), `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS`. [Deploy](deploy.md#tool-groups) owns the keys and the set-up; `agent/tool_groups.py` decides.
 
 - **Permission.** The user's [proven groups](#user-groups) and the key must share a name. No key, no proven group and no match all refuse. The site's switches, the tools listed at start-up and the [model's own tools](#served-models) can only narrow this further.
-- **Asked before each call,** on every path to a source, and in tool research also when a tool is offered to the model. `/v1/answer` and `/v1/search` have no signed-in user and reach no source. The manuals need no permission.
+- **Asked before each call,** on every path to a source, and in tool research also when a tool is offered to the model. `/v1/answer` and `/v1/search` have no signed-in user and reach no source. The manuals need none of this; [who may read which](#manual-access) is a setting of its own.
 - **What a refused user gets.** An ordinary chat gives the answer from the manuals and no word about live sources, because that would tell that they exist. An API client's turn with the field `tool_research` runs with the tools that are left; without a live tool its answer opens with "Live tools are not permitted for your account. This answer uses the documentation only."
 - **Log.** `"action":"tool_permission","outcome":"refused"` with `source`, `reason` (`no_groups`, `not_in_group`, for [jobs](#zos-jobs) also `not_from_the_pipe`) and `audit_tag`, once for each source and request; never a group name.
 

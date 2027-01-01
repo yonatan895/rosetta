@@ -20,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from rosetta.agent import live_reads
+from rosetta.agent.manual_access import Access
 from rosetta.agent.served_models import other_model_settings
 from rosetta.agent.zowe_mcp import build_zowe_mcp
 from rosetta.config import Settings, load_settings
@@ -109,7 +110,9 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
 async def reading(settings: Settings, client: httpx2.AsyncClient) -> AsyncIterator[Sources]:
     """What can be read here: the live sources as the agent has them, and the agent's own search."""
     zowe = build_zowe_mcp(settings)
-    sources = Sources(settings, live_reads.LiveClients(zowe), (), manuals(client, settings.goals_search_url) if settings.goals_search_url else None)
+    access = Access.of(settings.manual_access)
+    search = manuals(client, settings.goals_search_url, settings.goals_token if access else None) if settings.goals_search_url else None
+    sources = Sources(settings, live_reads.LiveClients(zowe), (), search, access=access)
     try:
         async with live_reads.live_tools(settings, live_reads.live_clients(settings, zowe), sources.offer):
             yield sources

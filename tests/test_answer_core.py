@@ -3625,6 +3625,7 @@ SERVING_ENTRY_MODULES = (
     "rosetta.ops.retired_names",
     "rosetta.eval.tool_qualification",
     "rosetta.tools.name_sweep_count",
+    "rosetta.tools.signed",
 )
 PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.ingest.run_ingest",
