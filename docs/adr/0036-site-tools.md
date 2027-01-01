@@ -1,7 +1,7 @@
 # ADR-0036: A site adds its own read-only tools, and nothing they hold can break the product
 
 - **Status:** accepted 2026-12-30 by the maintainer, with drafts sent by a personal key and a writing model that sees its author's data: "It should allow them to extend the product in useful ways, but never break the core product".
-  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Steps 1 to 4 are built. It is [off by default](../deploy.md#site-tools):
+  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. All are built. It is [off by default](../deploy.md#site-tools):
   without the runner's address the agent has none of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
 - **Unproven:** everything on OpenShift, a z/OS system or a real model. *Tried* means throwaway code in a locked container, with made-up reads; *on a cluster* means a local one of Kubernetes 1.33, with a scripted model.
 - **Context:** A site's models know its data. A new tool needs a release.
@@ -69,7 +69,7 @@ A tool of over 1 s a run has its share of the slow place. A call that waits 12 s
 **What remains:**
 
 - A tool can be wrong. One of the trial lost the cents of 6,000 amounts; only a case with the total shows it.
-- A description can lure the planner away from ours. `deploy` shows the core's rows with the site's tools offered, or "not run".
+- A description can lure the planner away from ours. `deploy --qualify` shows [the core's rows without and with them](../eval.md#site-tools-comparison); without it `deploy` says "not run".
 - Looks of all tools may use half of a limit on refused names: of the default 12, others keep 6. After two refused names of a user, their tools make no look for 15 minutes.
 - `deploy` and `deploy --none` hold when the ConfigMap has reached the pod, 45 to 62 s later *on a cluster*, and the agent has asked again, up to 30 s after that.
 - Three calls and a judgement at their limit, with large requests beside them, took 939 MB of the pod's 1Gi *on a cluster*. Requests that hold over 36 MB together wait for room.
@@ -85,7 +85,7 @@ Where a question may read z/OS more often than shipped, an argument that nobody 
 ## What the reader sees
 
 Code writes this line, not the model: "[Site tool observation] site_last_found, version 3f9c2a1b04de: computed by a program of this site, not read from a source. It rests on:" and the reads with their outcomes.
-If one was cut: "Part of what it read is missing, so what it does not mention may exist." The frame says it to the model.
+If one was cut and the code did not read on to its end, or a part lacks something that no later part brings, such as the rest of a long line: "Part of what it read is missing, so what it does not mention may exist." The frame says it to the model.
 The version is the digest in the receipt; the audit line of each read has it too. No log has a text.
 
 ## Why nobody edits the core
@@ -102,9 +102,9 @@ two members (2), the key facts of a CICS dump listing (2; the connector looks th
 
 By `site_tools.py`:
 
-- **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
+- **`new`, `check`** (model on site): a folder from a template, and beside it `GUIDE.md`, all that a writer needs, with its tables filled from the contract; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
 - **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder; a second try replaces it only while it expects just what the tool of now says of its reads. So no try turns a failing case into a passing one.
-- **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case, and of a recorded one its day, that its data is real, and whether it expects only the tool's own text. The project's readers see the recorded reads.
+- **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case, and of a recorded one its day, that its data is real, and whether it expects only the tool's own text; what the tool says when half of one read is held back, each read of a case in turn. The project's readers see the recorded reads.
 - **`deploy <commit>`** (person, on the bastion): only what was the state of the default branch, so no commit from inside a merged branch (after a fast-forward git shows no difference). The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
 - **`status`**: what is offered, what is not and why, version, commit.
 
@@ -214,7 +214,7 @@ without a row is `ok`, but from `splunk_explore` not `whole`: it proves nothing.
 bisect, heapq, dataclasses, enum, typing, copy, struct, binascii, base64, hashlib, zlib, csv, io.
 `check` refuses others. **Codecs:** ascii, latin-1, utf-8, utf-16, cp1252, cp1255, and EBCDIC cp037, cp273, cp424, cp500, cp1026, cp1140. Python has no cp1047.
 
-**Example** (*tried*). With no generation shown `.rows` ends it: "there is none, or the user may not see it". In a case a read is `ok` and `whole` unless it says otherwise; `now` (`2026-01-28T09:30:00`) sets `reads.now`.
+**Example** (*tried*). With no generation shown `.rows` ends it: "there is none, or the user may not see it". In a case `question` is how a user would ask it (one line, 300 characters, may be left out); a read is `ok` and `whole` unless it says otherwise; `now` (`2026-01-28T09:30:00`) sets `reads.now`.
 
 ```yaml
 contract: 1

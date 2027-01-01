@@ -17,12 +17,14 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import select
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
@@ -33,6 +35,8 @@ CHILD: Final = Path(__file__).with_name("child.py")
 NO_WALLS: Final = 77  # child.NO_WALLS; importing that file would load and limit this process
 SECONDS: Final[Mapping[str, float]] = {"run": 10.0, "read": 30.0, "probe": 10.0}  # by the clock; contract.CPU_S has those of the processor
 JUDGE_S = 120.0  # by the clock, for all cases of a tool together
+HALVES_MAX: Final = 3  # different texts with half of a read of one kind on the page
+NO_TEXT: Final = "It gives no text: its run had to be stopped."  # on the page, however it came to that
 ROOM: Final[Mapping[str, int]] = {"run": 1 << 19, "read": 1 << 25, "probe": 1 << 10}
 NO_WALLS_TOLD: Final = "the filter of system calls cannot be set on this machine, so no code of a site's tool runs here"
 NOT_TRIED: Final = "the trial of the filter of system calls did not come to an end: the machine is too busy or lacks memory. It is tried again at each question"
@@ -231,7 +235,7 @@ def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], unti
             if (one in text) is is_wrong:
                 failed = f"the text {word} {one[:100]!r}. It is: {contract.visible(text[:500])}"
                 break
-    return {"line": case["line"], "arguments": case["arguments"], "passed": not failed, "failed": failed, "text": text, "reads": len(made)}
+    return {"line": case["line"], "arguments": case["arguments"], "question": case["question"], "passed": not failed, "failed": failed, "text": text, "reads": len(made)}
 
 
 def judge(files: Sequence[bytes], folder: str = "", found: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -253,7 +257,89 @@ def when_nothing_is_read(tool_py: bytes, found: Mapping[str, Any]) -> str:
         while True:
             outcome = run(tool_py, found["tool"], case["arguments"], made, case["now"])
             if "reads" not in outcome:
-                return "" if "ended" in outcome else told(outcome)
+                return "" if "ended" in outcome else _on_the_page(outcome)
             made.update({contract.key_of(*one): {"ok": False, "why": "unavailable", "whole": False} for one in outcome["reads"]})
     except Stopped as stopped:
-        return str(stopped)
+        return str(stopped) if stopped.code == "outside" else NO_TEXT
+
+
+def _on_the_page(outcome: Mapping[str, Any]) -> str:
+    """`told` for the page, which is compared and so has to be the same on every machine and every Python: of an error only its class."""
+    if "error" not in outcome:
+        return told(outcome)
+    kind = re.match(r"(\w+): ", outcome["error"]["text"])
+    return f"Its program fails{f' ({kind[1]})' if kind else ''}, and the user is told no more than that."
+
+
+@dataclass
+class Halves:
+    """What a tool says when half of one read is held back. `texts`: each text once, with the reads that brought it, each cut alone."""
+
+    texts: dict[str, list[str]] = field(default_factory=dict)
+    left_out: list[str] = field(default_factory=list)  # with a text beyond HALVES_MAX, or not tried since a run had to be stopped
+    too_short: list[str] = field(default_factory=list)  # of the same cases, with fewer than two lines or rows
+    never: list[str] = field(default_factory=list)  # the kinds of read of which no case can show it
+
+
+def when_half_is_held_back(tool_py: bytes, found: Mapping[str, Any]) -> Halves:
+    """For each kind of read one case, and in it each read of that kind in turn: of that one only the first half comes, cut; the others
+    are as they were. What the tool then asks for besides, such as the next part, is held back too. So a person sees whether it speaks
+    of what it did not get. A tool that compares says so of one side only, so the case is one that has most targets to cut."""
+    out, until, stopped_ = Halves(), time.monotonic() + JUDGE_S, False
+    for name in found["tool"]["reads"]:
+        its, best = contract.READS[name], None
+        for number, case in enumerate(found["cases"], 1):
+            of_it = [(json.loads(key)[1], key) for key in case["reads"] if json.loads(key)[0] == name]
+            sizes = {key: len(case["reads"][key].get(its.content) or []) for _, key in of_it}
+            long = [(given, key) for given, key in of_it if sizes[key] > 1]
+            if its.never_whole or not long or not all(one["ok"] for one in case["reads"].values()):
+                continue
+            rank = (all(one["whole"] for one in case["reads"].values()), len({contract.target_of(name, given) for given, _ in long}), sum(sizes.values()), -number)
+            if best is None or rank > best[0]:
+                best = (rank, case, of_it, sizes)
+        if best is None:
+            out.never.append(name)
+            continue
+        (*_, number), case, of_it, sizes = best
+        named = [contract.target_of(name, given) for given, _ in of_it]
+        ends = (0, len(of_it) - 1, len(of_it) // 2)  # tried first, so that the bound leaves no side of a comparison out, in whatever order it reads
+        texts: set[str] = set()
+        for at in dict.fromkeys((*ends, *range(len(of_it)))):
+            given, key = of_it[at]
+            alike = named.count(named[at])
+            said = f"Case {-number}, {named[at]}" + (f" ({named[:at + 1].count(named[at])} of {alike} such reads)" if alike > 1 else "")
+            size, half = sizes[key], sizes[key] // 2
+            if not half:
+                out.too_short.append(said)
+                continue
+            said += f": {half} of {size} {its.content} came"
+            text = "" if stopped_ else _with_half(tool_py, found["tool"], case, key, half, given.get("start", 0) + half, until)
+            stopped_ = stopped_ or text == NO_TEXT
+            if not text or text not in out.texts and len(texts) >= HALVES_MAX:
+                out.left_out.append(said)
+                continue
+            texts.add(text)
+            out.texts.setdefault(text, []).append(said)
+    return out
+
+
+def _with_half(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], key: str, half: int, following: int, until: float) -> str:
+    """The text of a case when of one read only the first `half` comes."""
+    its = contract.READS[json.loads(key)[0]]
+    answer = {**case["reads"][key], "whole": False}
+    answer[its.content] = answer[its.content][:half]
+    if "last" in its.others:
+        answer["last"] = answer[its.content][-1]["number"]
+    if "next" in its.others:
+        answer["next"] = following
+    if "gap" in its.others:
+        answer["gap"] = half
+    made = {**case["reads"], key: answer}
+    try:
+        while "reads" in (outcome := _again(lambda: run(tool_py, tool, case["arguments"], made, case["now"], min(max(0.1, until - time.monotonic()), SECONDS["run"])))):
+            made.update({contract.key_of(*asked): {"ok": False, "why": "limit", "whole": False} for asked in outcome["reads"]})
+    except Stopped as stopped:
+        if stopped.code == "outside":
+            raise
+        return NO_TEXT
+    return _on_the_page(outcome)

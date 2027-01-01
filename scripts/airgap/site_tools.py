@@ -4,6 +4,7 @@
   site_tools.py new NAME [--in DIR]                      a folder with a small tool that works, to change
   site_tools.py check [DIR] [--base REV] [--compare]     the form, the imports and the cases of every tool in DIR
   site_tools.py deploy COMMIT [DIR]                      puts the tools of a reviewed commit live, as one set
+  site_tools.py deploy COMMIT [DIR] --qualify            the same, then whether they draw the model away from our tools
   site_tools.py deploy --none                            takes them all away
   site_tools.py status                                   what is offered, what is not and why
   site_tools.py author --url URL --group GROUP           a person lends the right to try drafts, for eight hours at most
@@ -18,7 +19,8 @@ The code runs in the walls of the product's own pod. The pod has the last word: 
 
 `deploy` takes the bytes of COMMIT from git, never the files in DIR, and only of a commit that was the state of the default branch.
 The pod judges each tool; those that pass replace the ConfigMap in one step. So a run that breaks off, or a second one at the
-same time, leaves a whole set. deploy and status need kubectl or oc with the rights of the namespace's admin; NAMESPACE comes from the
+same time, leaves a whole set. --qualify then asks the site's model the questions of the core's qualification without and with the live tools, and each
+tool's own question. It takes an hour or more, reads nothing of the site and changes nothing. deploy and status need kubectl or oc with the rights of the namespace's admin; NAMESPACE comes from the
 environment or the operator file, as for the other commands of the bastion.
 
 `author` asks a person for the API key that they made in Open WebUI and holds it in memory alone. On a socket that GROUP may open it
@@ -27,7 +29,7 @@ takes drafts and nothing else, sends each with the key, and hands back the answe
 cases.yaml as a case, so that `check` then repeats this call without the mainframe. What was read is data of the site: it stands in the
 terminal and in that file. The rights are those of the person: z/OS and the logs see their reads.
 
-Exit 1: something is to be corrected. Exit 2: nothing could be checked, or nothing was changed.
+Exit 1: something is to be corrected. Exit 2: nothing could be checked, or nothing was changed. Exit 3: the tools are live, and --qualify has no result.
 Standard library, and PyYAML for `new` and `check`; Python 3.9.
 """
 
@@ -53,6 +55,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import unicodedata
@@ -77,22 +80,19 @@ NOTE = "rosetta.site-tools/"  # annotations of the ConfigMap: commit, release, l
 SEEN_WITHIN_S, ASKS_EVERY_S = 150.0, 5.0  # the kubelet brings a changed ConfigMap into a pod within about a minute
 
 PAGE = "review.md"
-SHOWN_LINES, SHOWN_CHARS, WIDTH = 20, 160, 120
+GUIDE = "GUIDE.md"
+SHOWN_LINES, WIDTH = 20, 120
 
 TOOL_YAML = """contract: {contract}
 name: {name}
-description: Counts the lines of a data set that hold a text and shows the last one
-# Of: {reads}
+description: "Counts the lines of a data set that hold a text and shows the last one"
 reads: [dataset_lines]
-# At most 6. A kind is one of: {kinds}
 arguments:
-  dataset: {{kind: mvs_dataset, description: The data set}}
-  find: {{kind: text, description: The text to look for}}
+  dataset: {{kind: mvs_dataset, description: "The data set, such as A.B.LOG"}}
+  find: {{kind: text, description: "The text to look for"}}
 """
-TOOL_PY = """# reads.NAME(argument=...) gives a read. Each has ok, why, told and whole, and:
-{table}
-# A read that failed ends the tool by itself, unless the code asks .ok first. One that was cut gives a part, and .whole is False:
-# then a count, a total, a last one or "none" holds for that part only, and the text has to say so, as here.
+TOOL_PY = """# {guide} has the reads and how to use them. One that failed ends the tool by itself, unless the code asks .ok first. One that was cut
+# gives a part, and .whole is False: then a count, a total, a last one or "none" holds for that part only, and the text has to say so, as here.
 
 
 def run(reads, dataset, find):
@@ -104,7 +104,9 @@ def run(reads, dataset, find):
     return f"In {{where}} lines that hold {{find}}: {{len(hits)}}. The last is line {{hits[-1]['number']}}: {{hits[-1]['text'].strip()}}"
 """
 CASES_YAML = """# Each case: what the tool is asked, what the reads bring, and words that decide whether its text is right.
-- arguments: {dataset: A.B.LOG, find: ERROR}
+# question: how a user would ask it, in one of the cases. The operators test with it whether the chat's model chooses the tool.
+- question: How many lines of A.B.LOG hold ERROR, and what does the last one say?
+  arguments: {dataset: A.B.LOG, find: ERROR}
   reads:
     - read: dataset_lines
       arguments: {dataset: A.B.LOG, find: [ERROR]}
@@ -138,21 +140,51 @@ class Refused(Exception):
 def new(name: str, project: Path) -> int:
     if not contract.NAME.fullmatch(name):
         raise Refused("the name of a tool is site_ and 1 to 27 of a-z, 0-9 and _")
-    table = "\n".join(
-        f"#   {read}({', '.join([*its.must, *(one + '?' for one in its.optional)])}): "
-        + (f"{its.content}, texts" if its.lines else f"{its.content} with {', '.join(its.rows)}" if its.rows else f"{its.content} with the columns of the search")
-        + (f"; {', '.join(its.others)}" if its.others else "") + (f"\n#     {its.about}" if its.about else "") for read, its in contract.READS.items())
     folder = project / name
     try:
         folder.mkdir()
     except OSError as error:
         raise Refused(f"{folder} cannot be made: {error.strerror}") from None
     for file, text in zip(contract.FILES, (  # noqa: B905  (Python 3.9 hosts)
-            TOOL_YAML.format(contract=contract.CONTRACT, name=name, reads=", ".join(contract.READS), kinds=", ".join(contract.ALL_KINDS)),
-            TOOL_PY.format(table=table), CASES_YAML)):
+            TOOL_YAML.format(contract=contract.CONTRACT, name=name), TOOL_PY.format(guide=GUIDE), CASES_YAML)):
         (folder / file).write_text(text, encoding="utf-8")
-    print(f"{folder}: change its three files, then run check")
+    # Again at each call, so that it is the one of this release. A link is replaced and not followed; a file of the site's own stays.
+    text, place = guide(), project / GUIDE
+    if place.exists() and not (place.is_file() and place.read_bytes().startswith(text.split("\n")[0].encode())):
+        print(f"{folder}: change the three files, then run check. {place} is not the guide of these tools, so it stays as it is. "
+              "To have the guide, give that file another name and run new again, with another NAME")
+        return 0
+    begun = project / f".{GUIDE}.{os.getpid()}"
+    begun.write_text(text, encoding="utf-8")
+    os.replace(begun, place)
+    print(f"{folder}: read {place}, change the three files, then run check")
     return 0
+
+
+def _shape(kind: str) -> str:
+    """What a column holds, in words, from the contract's word for it."""
+    told = {"text": "", "whole": "a whole number", "flag": "True or False"}.get(kind.rstrip("?"))
+    if told is None:
+        return f" (one of {', '.join(one or 'the empty text' for one in kind.split('|'))})"
+    told += " or None" if kind.endswith("?") else ""
+    return f" ({told})" if told else ""
+
+
+def guide() -> str:
+    """The guide for whoever writes a tool: its text, and in the places <<…>> what contract.py says of itself, so that it cannot say anything else."""
+    def read(name: str, its: contract.Read) -> str:
+        def told(columns: Mapping[str, str]) -> str:
+            return ", ".join(f"`{one}`{_shape(kind)}" for one, kind in columns.items())
+        rows = "`lines`, a list of texts" if its.lines else f"`rows`, each with {told(its.rows)}" if its.rows else "`rows`, each with the columns of the search, all texts"
+        return (f"- **`{name}({', '.join([*its.must, *(one + '?' for one in its.optional)])})`** gives {rows}" + (f"; and {told(its.others)}" if its.others else "")
+                + "." + (f" {its.about}" if its.about else ""))
+    kinds = {**{kind: told for kind, (_, told) in contract.KINDS.items()}, "text": "1 to 64 printable characters",
+             "enum": "one of a list: `values: [DAILY, WEEKLY]`", "integer": "a whole number: `minimum: 1, maximum: 30`"}
+    places = {**{name: read(name, its) for name, its in contract.READS.items()}, "self": SELF, "contract": str(contract.CONTRACT), "prose": contract._PROSE_TOLD,
+              "kinds": "\n".join(f"| `{kind}` | {kinds[kind]} |" for kind in contract.ALL_KINDS), "why": "\n".join(f"- `{why}`: {told}" for why, told in contract.WHY.items()),
+              "text_max": f"{contract.TEXT_MAX:,}", "reads_max": str(contract.READS_MAX), "cpu": str(contract.CPU_S["run"]), "memory": str(contract.MEMORY_MB),
+              "maps": str(contract.READS["zos_program_map"].most), "modules": ", ".join(contract.MODULES), "codecs": ", ".join(contract.CODECS)}
+    return re.sub(r"<<(\w+)>>", lambda place: places[place[1]], Path(__file__).with_name("site_tools_guide.md").read_text(encoding="utf-8"))
 
 
 def _git(project: Path, *words: str) -> bytes | None:
@@ -192,10 +224,9 @@ def block(lines: Sequence[str]) -> list[str]:
 
 
 def shortened(text: str) -> list[str]:
-    """What a tool was given or says in a case. Each place where it is cut says how much is missing."""
-    lines = text.split("\n")
-    shown = [line[:SHOWN_CHARS] + (f" [... {len(line) - SHOWN_CHARS} more characters]" if len(line) > SHOWN_CHARS else "") for line in lines[:SHOWN_LINES]]
-    return shown + ([f"[... {len(lines) - SHOWN_LINES} more lines]"] if len(lines) > SHOWN_LINES else [])
+    """What a tool was given or says in a case: a long line goes on below, and where it is cut it says how much is missing."""
+    lines = [part for line in text.split("\n") for part in re.findall(f".{{1,{WIDTH - 1}}}(?: |$)|.{{1,{WIDTH}}}", line) or [""]]
+    return lines[:SHOWN_LINES] + ([f"[... {len(lines) - SHOWN_LINES} more lines]"] if len(lines) > SHOWN_LINES else [])
 
 
 def fact(word: str, text: str) -> list[str]:
@@ -208,6 +239,28 @@ def _differs(old: Sequence[str], now: Sequence[str]) -> list[str]:
     return [line for word, names in (("  NEW:", more), ("  GONE:", less)) if names for line in fact(word, ", ".join(names))]
 
 
+def halved(tool_py: bytes, found: Mapping[str, Any]) -> list[str]:
+    """What the tool says when half of a read is held back, for each read of a case in turn. A person judges it: no code can."""
+    out: list[str] = []
+    half = runs.when_half_is_held_back(tool_py, found)
+    asks = "Here half of one read was held back. Does the text say anything that it cannot know?"
+    for text, held in half.texts.items():
+        out += [f"**{asks}**", *block(held), "Its text:" if len(held) == 1 else "Its text, the same with half of each of these alone:", *block(shortened(text))]
+        asks = "The same with half of another read:"
+    if half.left_out:
+        out += ["Not shown, or not tried since a run had to be stopped:" if runs.NO_TEXT in half.texts else
+                f"With half of these it says other texts. The page has at most {runs.HALVES_MAX} for one kind of read:", *block(half.left_out)]
+    if half.too_short:
+        out += ["No half of these can be held back, for they have fewer than two lines or rows there:", *block(half.too_short)]
+    for name in half.never:
+        out += [f"No half of {name} can be held back: " + (
+            "it never brings all." if contract.READS[name].never_whole else "no case in which every read succeeds has two of its lines or rows."), ""]
+    return out
+
+
+OWN_TEXT = "What it expects is word for word the tool's own text: ask who has checked it."
+
+
 def own_words(text: str) -> list[str]:
     """What try writes into must_hold for a text: its first lines."""
     return [line.strip()[:200] for line in text.split("\n") if line.strip()][:CASE_TEXTS]
@@ -217,10 +270,10 @@ def expectation(case: Mapping[str, Any], text: str) -> list[str]:
     """Where a case comes from, and whether what it expects is only what the tool says. Compared with the text of now, so no remark in the file counts."""
     own = case["must_hold"] == own_words(text) and not case["must_not_hold"]
     if not case["recorded"]:
-        return ["What it expects is word for word the tool's own text."] if own else []
+        return [OWN_TEXT] if own else []
     lines = {line.strip()[:200] for line in text.split("\n")}
-    return [f"**Real data of the site, recorded {case['recorded']}, visible to all readers of the project.** " + (
-        "What it expects is the tool's own text: nobody has corrected or confirmed it." if own else
+    return [f"Recorded {case['recorded']}. " + (
+        OWN_TEXT if own else
         "What it expects is whole lines of the tool's own text: whether somebody confirmed them cannot be seen here." if set(case["must_hold"]) <= lines else
         "What it expects is not just lines of the tool's text: somebody wrote it, or an older tool.py said it.")]
 
@@ -246,11 +299,18 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
         *fact("name:", name), *fact("version:", contract.version(verdict["digest"])), *fact("purpose:", tool["description"]),
         *fact("reads:", ", ".join(tool["reads"])), *(_differs(was["tool"]["reads"], tool["reads"]) if changed else []),
         *fact("takes:", ", ".join(signed) or "nothing"), *(_differs(had, signed) if changed else [])]),
-        f"Its tool.py has {size}. Its {len(cases)} cases all passed."]
-    out += ["", f"**{gone} of the earlier cases are gone or ask for something else.**"] if gone else []
-    out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["", "When no read succeeds, the contract ends it.", ""]
+        f"Its tool.py has {size}. Its {len(cases)} cases all passed.", ""]
+    out += halved(files[1], found)
+    out += [f"**{gone} of the earlier cases are gone or ask for something else.**", ""] if gone else []
+    out += ["**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["When no read succeeds, the contract ends it.", ""]
+    live = [str(number) for number, case in enumerate(found["cases"], 1) if case["recorded"]]
+    out += [f"**Real data of the site, visible to all readers of the project, in case {contract.listed(live)}.**", ""] if live else []
     for number, case in enumerate(cases, 1):
-        out += [f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:", *block(shortened(case["text"]))]
+        out += ["A user would ask:", *block(shortened(case["question"]))] if case["question"] else []
+        again = number > 1 and case["arguments"] == cases[number - 2]["arguments"]
+        out += [f"Case {number}, {case['reads']} reads, asked the same. Its text:"] if again else [
+            f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:"]
+        out += block(shortened(case["text"]))
         said_ = expectation(found["cases"][number - 1], case["text"])
         out += [*said_, ""] if said_ else []
     return out
@@ -268,6 +328,8 @@ def folders_of(folders: Mapping[str, Iterable[str]]) -> tuple[list[str], str]:
 def check(project: Path, base: str, compare: bool) -> int:
     if not project.is_dir():
         raise Refused(f"there is no folder {project}")
+    if (project / contract.FILES[0]).is_file():  # the folder of one tool: the page is that of the project around it
+        project = project.resolve().parent
     try:
         why = runs.walls()
         if why:
@@ -465,8 +527,9 @@ def _files(project: Path, its: Mapping[str, Sequence[str]]) -> list[bytes] | str
     return files
 
 
-def judged(cluster: Cluster, name: str, files: Sequence[bytes], release: str) -> tuple[bytes, list[tuple[str, str]]]:
-    """Its receipt from the pod, or what is wrong: (the place, the words). Raises Refused where the pod gives no verdict."""
+def judged(cluster: Cluster, name: str, files: Sequence[bytes], release: str) -> tuple[bytes, list[tuple[str, str]], dict[str, Any] | None]:
+    """Its receipt from the pod, or what is wrong: (the place, the words); and the first question in its cases with the arguments of that
+    case. Raises Refused where the pod gives no verdict."""
     body = json.dumps({"folder": name, "files": [base64.b64encode(one).decode() for one in files]}).encode()
     answer = cluster.ask("judge", body)
     if answer.get("code") == "busy":
@@ -477,10 +540,11 @@ def judged(cluster: Cluster, name: str, files: Sequence[bytes], release: str) ->
     if answer.get("release") != release or answer.get("digest") != digest:
         raise Refused(f"the pod was replaced while it judged {name}, or judged something else. Nothing was changed. Run it again")
     if answer["passed"]:
-        return answer["receipt"].encode(), []
+        own = next(({"question": case["question"], "arguments": case["arguments"]} for case in answer["cases"] if case.get("question")), None)
+        return answer["receipt"].encode(), [], own
     wrong = [contract.Problem(*one) for one in answer["problems"]]
     wrong += [contract.Problem(contract.FILES[2], case["line"], case["failed"]) for case in answer["cases"] if not case["passed"]]
-    return b"", [(f"{one.file}{f' line {one.line}' if one.line else ''}", str(one)) for one in wrong] or [("the files", "they did not pass")]
+    return b"", [(f"{one.file}{f' line {one.line}' if one.line else ''}", str(one)) for one in wrong] or [("the files", "they did not pass")], None
 
 
 def written(cluster: Cluster, was: Mapping[str, Any], data: Mapping[str, str], notes: Mapping[str, str]) -> None:
@@ -545,7 +609,7 @@ def wait_until_seen(cluster: Cluster, wanted: Mapping[str, str]) -> None:
     print(f"The pod does not have them yet. Look again in a minute with: {SELF} status")
 
 
-def deploy(asked: str, project: Path) -> int:
+def deploy(asked: str, project: Path, qualify: bool = False, model_id: str = "") -> int:
     commit, remark, found = of_commit(project, asked)
     if len(found) > contract.TOOLS_MAX:
         print(f"{len(found)} tools; a site has at most {contract.TOOLS_MAX}. Take some out or join them. Nothing was changed")
@@ -564,8 +628,10 @@ def deploy(asked: str, project: Path) -> int:
     data: dict[str, str] = {}
     offered: dict[str, str] = {}
     left_out: list[dict[str, str]] = []
+    questions: list[dict[str, Any]] = []
     for name, files in found.items():
-        receipt, wrong = (b"", [("the folder", files)]) if isinstance(files, str) else judged(cluster, name, files, release)
+        receipt, wrong, own = (b"", [("the folder", files)], None) if isinstance(files, str) else judged(cluster, name, files, release)
+        questions += [{"tool": name, **own}] if own else []
         if wrong:
             print(f"  {contract.visible(name)}: NOT live")
             for _, text in wrong[:TOLD_MAX]:
@@ -585,9 +651,41 @@ def deploy(asked: str, project: Path) -> int:
     written(cluster, was, data, {"commit": commit, "release": release, "left-out": json.dumps(left_out)})
     gone = sorted(set(before) - set(offered))
     print(f"Live now: {', '.join(offered)}" + (f". Not live any more: {', '.join(gone)}" if gone else ""))
-    print("The core's qualification with these tools offered: not run")
+    if not qualify:
+        print(f"The core's qualification with these tools offered: not run. To run it: {SELF} deploy {commit[:12]} {project} --qualify")
     wait_until_seen(cluster, offered)
+    if qualify:
+        return max(qualified(cluster, offered, questions, model_id), 1 if left_out else 0)
     return 1 if left_out else 0
+
+
+def qualified(cluster: Cluster, offered: Mapping[str, str], questions: Sequence[Mapping[str, Any]], model_id: str) -> int:
+    """The comparison in an agent pod (eval/site_tool_qualification.py), whose words go to the terminal as they come. 1: the tools cost a row, 3: no
+    result. The client of the cluster ends with 1 too, for a connection that broke, so what counts is the last line of the comparison itself."""
+    print("The core's qualification without and with these tools. It takes an hour or more; stopping it changes nothing", flush=True)
+    words = [cluster.kc, "-n", cluster.namespace, "exec", "-i", "deploy/rag-agent", "-c", "agent", "--", "python3", "-m", "rosetta.eval.site_tool_qualification",
+             *(["--model-id", model_id] if model_id else [])]
+    last = ""
+    with tempfile.TemporaryFile() as given:
+        given.write(json.dumps({"tools": dict(offered), "questions": list(questions)}).encode())
+        given.seek(0)
+        try:
+            pod = subprocess.Popen(words, stdin=given, stdout=subprocess.PIPE)
+        except OSError as error:
+            raise Refused(f"{cluster.kc} cannot be run: {error.strerror}. The tools are live, and nothing was compared") from None
+        with pod:
+            assert pod.stdout is not None
+            try:
+                for line in pod.stdout:
+                    last = line.decode(errors="replace").rstrip()
+                    print(last, flush=True)
+            except BaseException:
+                pod.kill()
+                raise
+    if contract.COMPARED.get(pod.returncode) != last:
+        print("The core's qualification with these tools offered: no result. The tools are live all the same")
+        return 3
+    return pod.returncode
 
 
 def deploy_none() -> int:
@@ -865,19 +963,19 @@ def _yaml(value: object) -> str:
 
 
 RECORDED = ("# Real data of the site, recorded {day} by try: all readers of the project see it. No secret may stand in it.\n"
-            "# must_hold is the tool's own text, which nobody has corrected or confirmed. Correct what is wrong and keep only the words that decide,\n"
+            f"# {OWN_TEXT} Correct what is wrong and keep only the words that decide,\n"
             "# then take these two lines out. Try leaves a case alone whose must_hold is not just the tool's own text.\n")
 
 
-def case_of(answer: Mapping[str, Any]) -> str:
-    """The call as an entry of cases.yaml: what was asked, all that was read, and the first lines of the text."""
+def case_of(answer: Mapping[str, Any], question: str = "") -> str:
+    """The call as an entry of cases.yaml: what was asked, all that was read, and the first lines of the text. `question`: that of the case before it."""
     reads = []
     for one in answer["reads"]:
         its = dict(one["answer"])
         beside = {key: its.pop(key) for key in ("ok", "why", "whole", "told") if key in its}
         reads.append({"read": one["read"], "arguments": one["arguments"], **{key: value for key, value in beside.items() if value != ""}, **({"gives": its} if beside["ok"] else {})})
     day = str(answer["now"])[:10]
-    return "".join([RECORDED.format(day=day), f"- arguments: {_yaml(answer['arguments'])}\n",
+    return "".join([RECORDED.format(day=day), f"- arguments: {_yaml(answer['arguments'])}\n", f"  question: {_yaml(question)}\n" if question else "",
                     f"  recorded: {_yaml(day)}\n  now: {_yaml(answer['now'])}\n", "  reads:\n" if reads else "  reads: []\n", *(f"    - {_yaml(one)}\n" for one in reads),
                     "  must_hold:\n", *(f"    - {_yaml(one)}\n" for one in own_words(answer["text"]))])
 
@@ -928,7 +1026,7 @@ def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) ->
     if kept:
         return good, contract.visible(kept)
     base = _without(was, old) if old else was
-    now = base + (b"" if not base or base.endswith(b"\n") else b"\n") + case_of(answer).encode()
+    now = base + (b"" if not base or base.endswith(b"\n") else b"\n") + case_of(answer, old["question"] if old else "").encode()
     verdict = runs.judge([*files, now], folder.name)
     wrong = [str(contract.Problem(*one)) for one in verdict["problems"]] or [one["failed"] for one in verdict["cases"][-1:] if not one["passed"]]
     if wrong:
@@ -1022,6 +1120,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     living.add_argument("commit", nargs="?", default="", metavar="COMMIT")
     living.add_argument("project", nargs="?", type=Path, default=Path())
     living.add_argument("--none", action="store_true", help="takes all tools away")
+    living.add_argument("--qualify", action="store_true", help="then compares the core's qualification without and with the live tools")
+    living.add_argument("--model-id", default="", metavar="ID", help="the model of the models file that --qualify asks; by default its first")
     commands.add_parser("status", help="what is offered, what is not and why")
     lending = commands.add_parser("author", help="lends the right to try drafts to the account that the models work under")
     lending.add_argument("--url", required=True, help="the address of Open WebUI")
@@ -1037,6 +1137,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     asked = parser.parse_args(argv)
     if asked.command == "deploy" and bool(asked.commit) is asked.none:
         parser.error("deploy takes a COMMIT, or --none")
+    if asked.command == "deploy" and (asked.none and asked.qualify or asked.model_id and not (asked.qualify and re.fullmatch(r"[a-z0-9][a-z0-9-]*", asked.model_id))):
+        parser.error("--qualify goes with a COMMIT, and --model-id, the id of a model, with --qualify")
     try:
         if asked.command == "new":
             return new(asked.name, asked.project)
@@ -1050,7 +1152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return try_draft(asked.folder, asked.given, asked.question, asked.socket)
         if asked.command == "after-a-release":
             return after_a_release(asked.release)
-        return deploy_none() if asked.none else deploy(asked.commit, asked.project)
+        return deploy_none() if asked.none else deploy(asked.commit, asked.project, asked.qualify, asked.model_id)
     except Refused as refused:
         print(f"site_tools.py: {refused}", file=sys.stderr)
         return 2

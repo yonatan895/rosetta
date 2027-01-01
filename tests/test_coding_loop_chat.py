@@ -39,6 +39,7 @@ from rosetta.mcp.server import create_app
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
 from tests.fake_zosmf import from_ebcdic
+from tests.helpers_job_cleaning import no_cleaning_of_jobs  # noqa: F401  (fixture)
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,

@@ -24,6 +24,7 @@ from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.ftp_backend import FTPSession
 from rosetta.zos_jobs.form import LANGUAGES
 from rosetta.zos_jobs.session import JobSession
+from tests.helpers_job_cleaning import no_cleaning_of_jobs  # noqa: F401  (fixture)
 from tests.test_coding_loop import (  # noqa: F401  (fixtures)
     OTHERS,
     PREFIX,

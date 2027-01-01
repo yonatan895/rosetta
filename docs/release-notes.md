@@ -5117,3 +5117,11 @@ Nothing is removed from the extension surface.
 - With it an API key from outside the pod opens nothing but drafts. The deploy's installers run inside; a script of your own that uses an admin's key through the Route is refused.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-31 A guide for the model that writes a site's tool, and a test of what it costs
+
+- `site_tools.py new` writes `GUIDE.md` beside the tools. Whoever approves one has [ten questions](site-tools-review.md); `review.md` shows what a tool says when half of one read is held back, each in turn. A `GUIDE.md` of your own stays.
+- `site_tools.py deploy … --qualify` shows whether live tools draw the model away from ours ([how](eval.md#site-tools-comparison)). Without it nothing changes.
+- A total over a report read in several parts, to its end, is no longer called incomplete, unless something in a part was cut or could not be read.
+
+Nothing is removed from the extension surface.

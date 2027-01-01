@@ -2076,7 +2076,7 @@ can then read every text file, and see the names in every directory, that the z/
 <a id="site-tools"></a>
 ### Tools that the site wrote itself
 
-Off by default ([ADR-0036](adr/0036-site-tools.md)). A model on site writes a small program in a GitLab project of its own, a person reviews it, and a person puts it live. The program
+Off by default ([ADR-0036](adr/0036-site-tools.md)). A model on site writes a small program in a GitLab project of its own, a person reviews it, and a person puts it live. The model starts from the guide that `site_tools.py new` writes, the person from [ten questions](site-tools-review.md). The program
 chooses and sums up reads that Rosetta has; the agent makes them, with the user's rights. It runs in a pod of its own, `rag-site-tools`, which has no Secret and reaches nothing. Nothing in it
 can stop the agent; nor a release, where the quota has [room for it](#site-tools-quota).
 
@@ -2096,6 +2096,8 @@ can stop the agent; nor a release, where the quota has [room for it](#site-tools
 
    The pod runs the cases of each tool, for at most 120 s a tool. Those that pass replace the live ones as one set; of the others you see the file, the line and the correction. Only a commit that
    was the state of the default branch is taken, not one inside a merged branch. Within two minutes users have the tools.
+
+   With `--qualify` it then takes an hour or more to see whether the tools [draw the model away](eval.md#site-tools-comparison) from ours; do that for a new tool or a changed description.
    A folder whose name does not begin with `site_` is no tool: if it looks like one, as `examples/` with a `tool.py`, it is named and left alone.
 3. **Look.** `python3 scripts/airgap/site_tools.py status` says what is offered, what is not and why. Exit 0: every live tool is offered.
 4. **After each release, and after a way back,** no such tool is offered until you run `deploy` again. The last line of `airgap:deploy` has the command; run it when `prove.sh` says PROVED.

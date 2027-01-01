@@ -40,6 +40,7 @@ from tests.fake_zosmf import (
     from_ebcdic,
     variable,
 )
+from tests.helpers_job_cleaning import no_cleaning_of_jobs  # noqa: F401  (fixture)
 from tests.test_mcp_ftp_bridge import certs  # noqa: F401  (fixture)
 from tests.test_mcp_zosmf import _config, _server_side
 from tests.test_zos_jobs import (

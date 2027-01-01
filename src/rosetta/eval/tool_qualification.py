@@ -2917,12 +2917,13 @@ class Agent:
 @contextlib.contextmanager
 def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: Any = None,
                   tokenizer: Any = None, site: bool = False,
-                  delays: Delays | None = None) -> Iterator[Agent]:
+                  delays: Delays | None = None, site_tools_url: str = "") -> Iterator[Agent]:
     """The agent app over its own lifespan in this process, its sources the fixtures. `llm` and
     `tokenizer` replace the lifespan's clients (the unit lane's scripted model); the site run
     passes neither. With `site` the fixture gateway marks its site templates for the agent, which
     reads them at start-up as it reads a site's (the site-template rows). `delays` is the time
-    each call of a kind takes on the fixtures (none by default)."""
+    each call of a kind takes on the fixtures (none by default). `site_tools_url` is the runner of the
+    tools that the site made itself, for eval/site_tool_qualification.py alone: the core is qualified without them."""
     from fastapi.testclient import TestClient
     from pydantic import ValidationError
 
@@ -2936,6 +2937,8 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
     statement_key = secrets.token_urlsafe(32)
     env = qualification_env(pod_env, catalogue, entry_secret=entry_secret, bridge_token=token,
                             statement_key=statement_key, splunk_secret=splunk_secret, gitlab_secret=gitlab_secret)
+    if site_tools_url:
+        env["SITE_TOOLS_URL"] = site_tools_url
     saved = {name: getattr(app_mod, name)
              for name in ("retrieve_search", "build_zowe_mcp", "build_gitlab_gateway", "serving_gate",
                           "SplunkGateway", "run_tool_research")}
@@ -3274,6 +3277,25 @@ def exit_code(receipt: Receipt) -> int:
                           if r.get("gate") != "report") else EXIT_FAILED
 
 
+# The rows that gate only while their key is on in the pod, and the one that never does.
+KEYED_ROWS: Final = EVIDENCE_ROWS | UNSEEDED_ROWS | EARLIER_ROWS | FANOUT_ROWS | DEEP_GITLAB_ROWS.keys()
+ALWAYS_REPORTED: Final = EARLIER_OFF_ROWS
+
+
+def reported_rows(settings: Any) -> frozenset[str]:
+    """The rows that are a report under the pod's settings and decide nothing. Those where only the
+    observation answers gate where the answer prompt states observations as evidence, those with no excerpt
+    where tool research goes on without one, the follow-up rows where earlier reads are offered, those of several
+    levels where a step may make several reads, and a deep GitLab row where as many GitLab calls are allowed."""
+    gate = frozenset[str]().union(*(rows for on, rows in (
+        (settings.answer_observation_evidence_enabled, EVIDENCE_ROWS),
+        (settings.tool_research_without_excerpts_enabled, UNSEEDED_ROWS),
+        (settings.tool_research_earlier_reads_enabled, EARLIER_ROWS),
+        (settings.tool_research_reads_per_step > 1, FANOUT_ROWS)) if on))
+    deep = {row for row, calls in DEEP_GITLAB_ROWS.items() if settings.tool_research_max_gitlab_calls >= calls}
+    return (KEYED_ROWS - gate - deep) | ALWAYS_REPORTED
+
+
 def _refuse(message: str) -> int:
     print(f"tool qualification: refused: {message}", file=sys.stderr)
     return EXIT_REFUSED
@@ -3319,14 +3341,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     started = time.monotonic()
     result = Run()
     facts: dict[str, object] = {"purpose": "calibration" if args.calibration else "qualification"}
-    # The rows where only the observation answers gate only where the answer prompt states
-    # observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED), and the rows with no excerpt
-    # only where tool research goes on without one (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED);
-    # elsewhere they are reported. The follow-up rows with the key on gate only where the pod turns
-    # the key on; the row with the key off is always a report.
-    # The rows of several levels gate only where the pod allows several reads per step, and a deep
-    # GitLab row only where it allows as many GitLab calls (TOOL_RESEARCH_MAX_GITLAB_CALLS).
-    reported = EVIDENCE_ROWS | UNSEEDED_ROWS | EARLIER_ROWS | EARLIER_OFF_ROWS | FANOUT_ROWS | DEEP_GITLAB_ROWS.keys()
+    reported = ALWAYS_REPORTED | KEYED_ROWS
     try:
         # The site-template rows run under an agent whose gateway marks its site templates, read
         # at that agent's start-up; every other row under one whose gateway marks none.
@@ -3337,16 +3352,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
             with started_agent(pod_env, catalogue, llm=llm, tokenizer=tokenizer, site=site) as agent:
                 if "release" not in facts:
                     facts.update(identity(agent, pod_env, args.repeats))
-                    if agent.app.settings.answer_observation_evidence_enabled:
-                        reported -= EVIDENCE_ROWS
-                    if agent.app.settings.tool_research_without_excerpts_enabled:
-                        reported -= UNSEEDED_ROWS
-                    if agent.app.settings.tool_research_earlier_reads_enabled:
-                        reported -= EARLIER_ROWS
-                    if agent.app.settings.tool_research_reads_per_step > 1:
-                        reported -= FANOUT_ROWS
-                    reported -= {row for row, calls in DEEP_GITLAB_ROWS.items()
-                                 if agent.app.settings.tool_research_max_gitlab_calls >= calls}
+                    reported = reported_rows(agent.app.settings)
                 run(agent, batch, args.repeats, result, progress=sys.stderr, reported=reported)
     except Refused as exc:
         return _refuse(exc.reason)

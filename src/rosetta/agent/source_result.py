@@ -23,6 +23,7 @@ from rosetta.agent.user_message import conservative_tokens
 from rosetta.zos_names import bare, on_system
 
 DATA: Final = "data"  # of the connector's `structuredContent` (mcp/read_rows.py)
+CUT_FOR: Final = "cut_for"  # in it, for this process alone: why it is a part
 
 
 @dataclass(slots=True, eq=False)

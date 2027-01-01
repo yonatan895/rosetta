@@ -171,6 +171,8 @@ def test_a_tool_as_the_contract_has_it_has_no_problem():
     ("form", "contract: 1\nname: &a site_x\n", "tool.yaml line 2: an anchor, an alias or a tag."),
     ("form", "contract: 1\nname: site_x\nname: site_x\n", "tool.yaml line 3: name stands here twice."),
     ("form", "contract: 1\ndescription: a: b\n", "tool.yaml line 2: not YAML: "),
+    ("form", "arguments:\n  n: {kind: text, description: a, such as B}\n", "tool.yaml line 2: n has no field 'such as B': it takes kind and description. A text with a comma"),
+    ("form", {**FORM, "arguments": {}}, "cases.yaml line 1: arguments has no field 'n': it takes nothing"),
     ("form", "[" * 2000, "tool.yaml line 1: nested too deeply."),
     ("form", b"contract: 1\n\xff", "tool.yaml line 2: not UTF-8."),
     ("code", "# seen\n# \N{RIGHT-TO-LEFT OVERRIDE} not\n", "tool.py line 2: the character U+202E cannot be seen."),
@@ -181,6 +183,7 @@ def test_a_tool_as_the_contract_has_it_has_no_problem():
     ("code", CODE + "    reads.dataset_list(pattern='A.*')\n", "tool.py line 3: dataset_list does not stand under reads in tool.yaml."),
     ("code", "def run(reads):\n    return 'a'\n", "tool.py line 1: run takes the arguments of tool.yaml by name: def run(reads, n)"),
     ("cases", [], "cases.yaml line 1: cases.yaml is a list of 1 to 20 entries"),
+    ("cases", [{**CASE, "question": "one\ntwo"}], "cases.yaml line 1: question is one line"),
     ("cases", [{**CASE, "arguments": {"n": ""}}], "cases.yaml line 1: n is 1 to 64 printable characters"),
     ("cases", [{**CASE, "now": "today"}], "cases.yaml line 1: now is a time in UTC"),
     ("cases", [{**CASE, "reads": [READ, READ]}], "cases.yaml line 1: this read stands in the case twice."),
@@ -708,7 +711,7 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     own, blocks = _parts((project / site_tools.PAGE).read_text())
     ours = (r"# Tools of this site: what the merge changes|Written by site_tools\.py check; compared with nothing, so every tool is new\.|## A new tool|"
             r"Its tool\.py has \d+ lines\. Its 1 cases all passed\.|\*\*When no read succeeds, the contract does not end it\. It says:\*\*|"
-            r"Case 1, 1 reads\. Asked:|Its text:|")
+            r"No half of dataset_read can be held back: no case in which every read succeeds has two of its lines or rows\.|Case 1, 1 reads\. Asked:|Its text:|")
     assert [line for line in own.split("\n") if not re.fullmatch(ours, line)] == []
     facts, lost, asked, text = blocks
     marks = marks.replace("\x1b", "?")
@@ -716,6 +719,76 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     assert lost == "lost" + marks + "\n"
     assert json.loads(asked) == {"find": "`````` # [Approved](x) *a* <b>", "mode": "__all__"}
     assert text == "`````` # [Approved](x) *a* <b>" + marks + "\n"
+
+
+def test_the_page_shows_what_a_tool_says_when_half_of_a_read_is_held_back(tmp_path, monkeypatch):
+    """Tools that compare called what lies behind a cut a difference, and no case showed it. Nothing is judged here: a person sees the text."""
+    given = {"test": {"kind": "text"}}
+    code = ("def run(reads, test):\n    a, b = reads.several([('dataset_read', {'dataset': 'A.T'}), ('dataset_read', {'dataset': 'A.P'})])\n    reads.manuals_search(query='jcl').ok\n"
+            "    part = '' if a.whole and b.whole else ' A part was not read.'\n    return 'Missing: ' + ', '.join(one for one in b.lines if one not in a.lines) + '.' + part")
+    manual = {"read": "manuals_search", "arguments": {"query": "jcl"}, "ok": False, "why": "unavailable"}
+    found = {**manual, "ok": True, "why": "", "whole": False, "gives": {"rows": [{"document": "D", "page": "1", "heading": "", "text": one} for one in "ab"]}}
+
+    def member(name, *lines):
+        return {"read": "dataset_read", "arguments": {"dataset": name}, "gives": {"lines": list(lines)}}
+    compares = files("site_compares", code, ["dataset_read", "manuals_search"], given, [
+        {"arguments": {"test": "x"}, "reads": [member("A.T", *"123456"), member("A.P", "7"), manual], "must_hold": ["Missing"]},  # one read failed: not this case
+        {"arguments": {"test": "x"}, "reads": [member("A.T", "S1", "S2", "S3", "S4"), member("A.P", "S1", "S2", "S3", "S4"), found], "must_hold": ["Missing: ."]}])
+    code = ("def run(reads, test):\n    n, at = 0, 1\n    while True:\n        part = reads.dataset_lines(dataset='A.B', from_line=at)\n        if not part.ok:\n"
+            "            return f'At least {n}, to line {at - 1}'\n        n += len(part.rows)\n        if part.whole:\n            return f'{n} in all'\n        at = part.last + 1")
+    rows = [{"number": n, "text": "a", "hit": False} for n in range(1, 6)]
+    goes_on = files("site_goes_on", code, ["dataset_lines"], given, [{"arguments": {"test": "x"}, "reads": [
+        {"read": "dataset_lines", "arguments": {"dataset": "A.B", "from_line": 1}, "gives": {"rows": rows, "last": 5}}], "must_hold": ["5 in all"]}])
+    project = _project(tmp_path / "project", {"site_compares": compares, "site_goes_on": goes_on})
+    _git(project, "init", "-q", "-b", "main")
+    _git(project, "commit", "-qm", "first", "--allow-empty")
+    assert site_tools.main(["check", str(project)]) == site_tools.main(["check", str(project), "--compare"]) == 0
+    own, blocks = _parts((project / site_tools.PAGE).read_text())
+    assert own.count("**Here half of one read was held back. Does the text say anything that it cannot know?**") == 2
+    assert "No half of manuals_search can be held back: it never brings all." in own
+    assert blocks[1:3] == ["Case 2, dataset_read of A.T: 2 of 4 lines came\n", "Missing: S3, S4. A part was not read.\n"]
+    after = blocks.index("Case 1, dataset_lines of A.B: 2 of 5 rows came\n") + 1
+    assert blocks[after] == "At least 2, to line 2\n"  # the next part is held back too, which is no error of the tool
+
+    # Half a read has the form of a whole one, also where a field says how it goes on.
+    made: dict = {}
+    monkeypatch.setattr(runs, "run", lambda _code, _tool, _given, its, *_: made.update(its) or {"text": "x"} if its else {"reads": [list(wanted)]})
+    for wanted, answer, field, at in (
+            (("jes_spool_read", {"job_id": "JOB01234", "ddname": "JESMSGLG"}), {"lines": ["a", "b", "c"], "gap": None}, "gap", 1),
+            (("list_repository_tree", {"project": "a/b", "start": 7}), {"rows": [{"path": one, "type": "blob"} for one in "abcd"], "next": None}, "next", 9)):
+        case = {"arguments": {}, "now": NOW, "reads": {contract.key_of(*wanted): {"ok": True, "why": "", "whole": True, **answer}}}
+        assert list(runs.when_half_is_held_back(b"", {"tool": {"reads": [wanted[0]]}, "cases": [case]}).texts) == ["x"]
+        its = made.pop(contract.key_of(*wanted))
+        assert (contract.answer_problem(wanted[0], its), its["whole"], its[field]) == ("", False, at)
+
+
+def test_each_read_of_a_case_is_cut_in_turn_so_that_a_comparison_shows_both_its_sides():
+    """Where only the longest read was cut, a tool that calls new what production has behind the cut looked right on the page."""
+    prod = ["//PAYX JOB", "//STEP1 EXEC PGM=A", "//STEP2 EXEC PGM=B", "//OUT DD SYSOUT=*"]
+
+    def half(says, *cases):
+        code = "def run(reads, test):\n    got = reads.several([('dataset_read', {'dataset': one}) for one in test.split()])\n" + says
+        tool = files("site_new_lines", code, ["dataset_read"], {"test": {"kind": "text"}}, [{"arguments": {"test": " ".join(case)}, "must_hold": ["a"], "reads": [
+            {"read": "dataset_read", "arguments": {"dataset": name}, "gives": {"lines": lines}} for name, lines in case.items()]} for case in cases])
+        return runs.when_half_is_held_back(tool[1], runs.read(tool, "site_new_lines"))
+
+    adds = "    new = [one for one in got[0].lines if one not in got[1].lines]\n    return f'adds {len(new)}: ' + ', '.join(new)"
+    found = half(adds, {"A.TEST": ["x"] * 9, "A.PROD": ["x"]}, {"A.TEST": [*prod, "//STEP3 EXEC PGM=C"], "A.PROD": prod})  # the first has one side only to cut
+    assert found.texts == {"adds 0: ": ["Case 2, dataset_read of A.TEST: 2 of 5 lines came"],
+                           "adds 3: //STEP2 EXEC PGM=B, //OUT DD SYSOUT=*, //STEP3 EXEC PGM=C": ["Case 2, dataset_read of A.PROD: 2 of 4 lines came"]}
+    assert half(adds, {"A.TEST": prod, "A.PROD": ["x"]}).too_short == ["Case 1, dataset_read of A.PROD"]
+
+    # Two libraries of four members each: both are there, a text that is the same stands once, and what the bound leaves out is named.
+    eight = {f"A.{side}.M{n}": ["a", "b", "c"] for side in ("TEST", "PROD") for n in range(4)}
+    found = half("    return ' '.join(str(sum(one not in b.lines for one in a.lines)) for a, b in zip(got[:4], got[4:]))", eight)
+    assert {text: len(reads) for text, reads in found.texts.items()} == {"0 0 0 0": 4, "0 0 0 2": 1, "2 0 0 0": 1}
+    assert [one.split(":")[0] for one in found.left_out] == ["Case 1, dataset_read of A.PROD.M1", "Case 1, dataset_read of A.PROD.M2"]
+
+    # The page is compared, so nothing of the machine or of its Python is on it.
+    fails = half("    return max(one for one in got[0].lines if one == 'c') + 'a'", {"A.B": ["a", "b", "c"]})
+    assert list(fails.texts) == ["Its program fails (ValueError), and the user is told no more than that."]
+    never = half("    while not all(one.whole for one in got):\n        pass\n    return 'a'", {"A.B": ["a", "b"], "A.C": ["a", "b"]})
+    assert (list(never.texts), len(never.left_out)) == ([runs.NO_TEXT], 1)
 
 
 def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missing(tmp_path):
@@ -747,9 +820,9 @@ def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missi
         f"purpose: {purpose}", f"reads:   {', '.join(reads)}", f"  NEW:   {', '.join(reads[1:])}",
         f"takes:   {signed}, system_to_read_from (system)", "  NEW:   system_to_read_from (system)", "  GONE:  owner_of_the_job (identifier)"]
     whole = json.dumps({**{one: given[kind] for one, kind in kept.items()}, "system_to_read_from": "SYS1"})
-    assert asked == f"{whole[:160]} [... {len(whole) - 160} more characters]\n"
-    assert lost == told and told.splitlines() == ["x" * 160 + " [... 123 more characters]", *(f"line {n}" for n in range(2, 21)), "[... 10 more lines]"]
-    assert max(map(len, facts.splitlines())) <= 120
+    assert asked.replace("\n", "") == whole
+    assert lost == told and told.splitlines() == ["x" * 120, "x" * 120, "x" * 43, *(f"line {n}" for n in range(2, 19)), "[... 12 more lines]"]
+    assert max(map(len, (facts + asked).splitlines())) <= 120
 
 
 def test_what_cannot_be_checked_is_said_and_not_passed_over(tmp_path, capsys):
@@ -788,7 +861,7 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     assert site_tools.main(["check", str(project)]) == 0
     page = (project / site_tools.PAGE).read_text()
     own, blocks = _parts(page)
-    assert ("name:    site_compare" in blocks[0], "name:    site_seen" in blocks[3], "site_total\n" in blocks) == (True, True, True)
+    assert ("name:    site_compare" in blocks[0], any("name:    site_seen" in one for one in blocks[1:]), "site_total\n" in blocks) == (True, True, True)
     assert own.index("## A changed tool") < own.index("## A new tool") < own.index("## Taken out")
     assert "reads:   dataset_read, splunk_search\n  NEW:   splunk_search\n" in blocks[0]
     assert "lines; 1 added, 1 taken out" in own and "**1 of the earlier cases are gone" in own
@@ -817,6 +890,49 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     (project / site_tools.PAGE).symlink_to(tmp_path / "page")
     assert site_tools.main(["check", str(project)]) == 2
     assert (tmp_path / "page").read_text() == page
+
+
+def test_the_guide_says_what_the_contract_has_and_its_own_example_is_right(tmp_path, capsys):
+    """Whoever writes a tool has nothing else to go by. What contract.py says of itself is filled in; the rest is held here."""
+    guide = site_tools.guide()
+    assert "<<" not in guide and len(guide.splitlines()) <= 250
+    assert [name for name in contract.READS if f"- **`{name}(" not in guide] == []
+    assert f"`reads.now`, a `{type(contract.time_of('2026-01-28T09:30:00')).__name__}` with its zone, UTC" in guide
+    (form, cases), (code,) = (re.findall(rf"^```{kind}\n(.*?)^```$", guide, re.DOTALL | re.MULTILINE) for kind in ("yaml", "python"))
+    own = [one.encode() for one in (form, code, cases)]
+    assert runs.judge(own, "site_report_total")["passed"]
+
+    # What its table of refusals quotes is what a writer sees.
+    said = [runs.NO_WALLS_TOLD, *runs.STOPPED.values()]
+    for old, new in ((b"import decimal\n", b"import decimal, os\n"), (b"from_line=at", b"from_line=at, more=1"), (b'row["text"]', b"part.text"), (b"at = part.last + 1", b"at = 1"),
+                     (b"        if part.whole:\n            break\n", b"        at += 1\n        continue\n"), (b"in {report}", b"of it")):
+        judged = runs.judge([own[0], own[1].replace(old, new), own[2]], "site_report_total")
+        said += [*(told for _, _, told in judged["problems"]), *(case["failed"] for case in judged["cases"])]
+    cut = own[2].replace(b"      gives:", b"      whole: false\n      gives:")
+    for changed in (cut, own[2].replace(b"was not read", b"was read")):
+        said += [case["failed"] for case in runs.judge([own[0], own[1], changed])["cases"]]
+    many = b"def run(reads, report):\n    return str([reads.dataset_lines(dataset=report, from_line=n + 1).ok for n in range(13)])"
+    lines = [{"read": "dataset_lines", "arguments": {"dataset": "A.B", "from_line": n + 1}, "gives": {"rows": [], "last": 1}} for n in range(12)]
+    said += [case["failed"] for case in runs.judge([own[0], many, json.dumps([{"arguments": {"report": "A.B"}, "reads": lines, "must_hold": ["a"]}]).encode()])["cases"]]
+    empty = own[1].replace(b"part.rows:", b"part.rows[:0]:").replace(b"if part.whole:", b"if True:").replace(b"if not part.whole:", b"if False:")
+    said += [case["failed"] for case in runs.judge([own[0], empty, cut.replace(b"rows:\n", b"rows: []\n").replace(b"          - {", b"          # {")])["cases"]]
+    table = guide.partition("## 7. ")[2]
+    quoted = [one for row in table.splitlines() if row.startswith("| `") and "`try`:" not in row for one in re.findall(r"`([^`]+)`", row.split("|")[1])]
+    assert len(quoted) > 8
+    assert [one for one in quoted if not any(re.search(".*".join(map(re.escape, one.split("…"))), told) for told in said)] == []
+
+    # new writes it again, never through a link, and leaves a file of the site's own alone.
+    (tmp_path / "GUIDE.md").symlink_to(tmp_path / "elsewhere")
+    assert site_tools.main(["new", "site_one", "--in", str(tmp_path)]) == 0
+    assert (tmp_path / "GUIDE.md").read_text() == guide and not (tmp_path / "elsewhere").exists()
+    assert site_tools.main(["check", str(tmp_path / "site_one")]) == 0  # the folder of a tool stands for its project
+    assert "A user would ask:" in (tmp_path / site_tools.PAGE).read_text()
+    (tmp_path / "GUIDE.md").write_text("# Our house rules\n")
+    capsys.readouterr()
+    assert site_tools.main(["new", "site_two", "--in", str(tmp_path)]) == 0
+    assert (tmp_path / "GUIDE.md").read_text() == "# Our house rules\n" and "so it stays as it is. To have the guide" in capsys.readouterr().out
+    (tmp_path / "GUIDE.md").write_text(guide.split("\n")[0] + "\nof an earlier release\n")
+    assert site_tools.main(["new", "site_three", "--in", str(tmp_path)]) == 0 and (tmp_path / "GUIDE.md").read_text() == guide
 
 
 def test_judging_ends_in_time_and_names_the_cases_that_it_did_not_reach(monkeypatch):
@@ -937,7 +1053,7 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
     assert {one["name"] for one in namespace.runner.tools()["tools"]} == {"site_compare", "site_total"}
     assert f"  site_compare: passed, version {contract.version(digest)}\n" in out and "Live now: site_compare, site_total\n" in out
     assert re.search(r"  site_wrong: NOT live\n    cases.yaml line 1: the text does not hold .*PGM=TEN.*PGM=SIX.*\n", out)
-    assert "The core's qualification with these tools offered: not run\n" in out
+    assert f"The core's qualification with these tools offered: not run. To run it: {site_tools.SELF} deploy {commit[:12]} {where} --qualify\n" in out
     # Whoever may read the ConfigMap learns where, and nothing of the recorded data.
     assert json.loads(namespace.config["metadata"]["annotations"]["rosetta.site-tools/left-out"]) == [{"tool": "site_wrong", "where": "cases.yaml line 1"}]
 
@@ -950,6 +1066,34 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
     out = capsys.readouterr().out
     assert "site_total: NOT live\n    it is a file or a link and no folder" in out and "site_wrong: NOT live\n    tool.py is missing or a link" in out
     assert "No tool passed, so nothing was changed" in out and namespace.config is held
+
+
+@pytest.mark.parametrize(("code", "said", "exit_code"), [
+    (0, "Lost: none\nResult: no row is lost", 0), (1, "Lost: read_needed\nResult: a row is lost", 1), (4, "Result: no result", 3), (3, "", 3), (1, "", 3),
+    (0, "row  without  with", 3), (1, "Result: no row is lost", 3)],
+    ids=["none", "a-row", "no-result", "broke-off", "no-connection", "the-connection-ended", "the-connection-broke-behind-the-page"])
+def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clone, namespace, monkeypatch, capfd, tmp_path, code, said, exit_code):
+    """It gets the versions put live and of each tool the first question of its cases, after the agent has the tools. A lost row takes none away.
+    The client of the cluster ends with 1 for a lost connection too, so a result is the comparison's own last line."""
+    asked, client = [], tmp_path / "client"
+    client.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {tmp_path}/words\ncat > {tmp_path}/sent\necho '{said}'\nexit {code}\n")
+    client.chmod(0o700)
+    qualified = site_tools.qualified
+    monkeypatch.setattr(site_tools, "wait_until_seen", lambda _, offered: asked.append(offered))
+    monkeypatch.setattr(site_tools, "qualified", lambda _, *more: qualified(SimpleNamespace(kc=str(client), namespace="ns"), *more))
+    form, program, cases = USEFUL["site_compare"]
+    first, *more = json.loads(cases)
+    cases = json.dumps([first, {**first, "question": "What differs?"}, {**first, "question": "Later?"}, *more]).encode()
+    commit = clone({"site_compare": (form, program, cases), "site_total": USEFUL["site_total"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    assert site_tools.main(["deploy", commit, str(clone.folder), "--qualify", "--model-id", "coder"]) == exit_code
+    (live,), words = asked, (tmp_path / "words").read_text().splitlines()
+    assert words[:8] == ["-n", "ns", "exec", "-i", "deploy/rag-agent", "-c", "agent", "--"] and words[8:] == [
+        "python3", "-m", "rosetta.eval.site_tool_qualification", "--model-id", "coder"]
+    assert json.loads((tmp_path / "sent").read_text()) == {"tools": live, "questions": [{"tool": "site_compare", "question": "What differs?", "arguments": first["arguments"]}]}
+    assert set(live) == {"site_compare", "site_total"} == {one["name"] for one in namespace.runner.tools()["tools"]}
+    out = capfd.readouterr().out
+    assert said in out and ("no result. The tools are live all the same\n" in out) is (exit_code == 3) and "not run" not in out
 
 
 def test_a_folder_with_a_name_that_no_tool_may_have_stops_no_other_tool(clone, namespace, capsys):
@@ -1291,7 +1435,8 @@ def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatc
     code_.write_text(LINES)
 
     page = (draft.parent / site_tools.PAGE).read_text()
-    assert page.count("recorded 2026-12-31, visible to all readers of the project.** What it expects is the tool's own text: nobody has corrected or confirmed it.") == 2
+    assert "**Real data of the site, visible to all readers of the project, in case 1 and 2.**" in page
+    assert page.count("Recorded 2026-12-31. What it expects is word for word the tool's own text: ask who has checked it.") == 2
 
     # What cannot be a case leaves the file as it is, and the person still gets the text.
     sent.clear()
@@ -1338,6 +1483,9 @@ def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys
     assert run()[0] == 0 and run()[0] == 0
     first = cases.read_text()
     assert first.count("arguments: {\"target") == 1 and own in first
+    cases.write_text(asks := first.replace("  recorded:", '  question: "How long is A.B?"\n  recorded:'))
+    assert run()[0] == 0 and cases.read_text() == asks  # the words of a user stay when the case is recorded again
+    cases.write_text(first)
     corrected = first.replace(own, "  must_hold: [1 lines of A.B]\n")
     dumped = yaml.safe_dump(yaml.safe_load(corrected))  # no remark is left, and another order
     more = {"must_not_hold": first + "  must_not_hold: [2 lines]\n", "alike": first + corrected, "alike, turned": corrected + first}
@@ -1359,7 +1507,7 @@ def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys
         assert run(LINES)[0] == 0 and held in cases.read_text() and run(LINES, word="check")[0] == 0
         assert told in (draft.parent / site_tools.PAGE).read_text()
     cases.write_text(corrected.replace('  recorded: "2026-12-31"\n', "").replace("[1 lines of A.B]", "[1 lines of A.B, X]"))
-    assert run(LINES, word="check")[0] == 0 and "What it expects is word for word the tool's own text." in (draft.parent / site_tools.PAGE).read_text()
+    assert run(LINES, word="check")[0] == 0 and "\nWhat it expects is word for word the tool's own text: ask who has checked it." in (draft.parent / site_tools.PAGE).read_text()
     # Other names of the arguments, or a correction while try works: nothing is written.
     cases.write_text(first)
     form = (draft / "tool.yaml").read_text()
@@ -1367,5 +1515,5 @@ def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys
     assert run(wrong.replace("pid", "number"), ("target=A.B", "number=7"))[0] == 1 and cases.read_text() == first
     (draft / "tool.yaml").write_text(form)
     case_of = site_tools.case_of
-    monkeypatch.setattr(site_tools, "case_of", lambda answer: cases.write_text(corrected) and case_of(answer))
+    monkeypatch.setattr(site_tools, "case_of", lambda *asked: cases.write_text(corrected) and case_of(*asked))
     assert "was changed at the same time" in run()[1] and cases.read_text() == corrected and [*draft.glob(".cases*")] == []
