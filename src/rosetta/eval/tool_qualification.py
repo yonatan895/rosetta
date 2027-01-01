@@ -2930,6 +2930,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
     import rosetta.agent.app as app_module
     from rosetta.agent.turn_record import captured
     from rosetta.config import Settings
+    from rosetta.retrieve.index_door import IndexDoor
 
     app_mod: Any = app_module   # its published clients are replaced by the fixtures below
 
@@ -2978,7 +2979,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
                 app_mod.tokenizer = tokenizer
             model = ModelRecorder(app_mod.llm, manuals, delays)
             app_mod.llm = model
-            app_mod.qdrant = FixtureStore()
+            app_mod.door = IndexDoor(cast(Any, FixtureStore()))
             tag = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
             records = TurnRecords()
             stack.enter_context(captured(records))

@@ -1,6 +1,6 @@
 # ADR-0011: Two caller classes for the data gateways (the product as the user, improvement agents as a workload identity)
 
-- **Status:** accepted 2026-11-13, last amended 2026-12-23. It enables nothing by itself: every gateway needs a record
+- **Status:** accepted 2026-11-13, last amended 2027-01-01. It enables nothing by itself: every gateway needs a record
   of its own. A part marked (proposed) waits for the maintainer. This shorter wording changes no decision (proposed).
 - **Owners:** how a gateway checks a caller: [team tools](../team-tools.md#caller-verification). The machine of the
   coding agents: [agents VM](../agents-vm/setup-and-viewer.md).
@@ -109,7 +109,7 @@ Every standing credential of the product, judged by D1.
 | Credential | Judged as | What it reaches, and on what condition |
 |---|---|---|
 | E1. Splunk token | named exception | [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) |
-| E2. Read-only key of the vector store | named exception | the manuals; every user may read every manual. A new decision comes before any limit by user or group |
+| E2. Read-only key of the vector store | named exception | the manuals; every user may read every manual. Accepted 2027-01-01: a limit by group comes with [ADR-0037](0037-document-access.md). The key will still reach everything, and the agent is what limits a user. Until its switch exists, the first sentence holds |
 | E3. z/OS user | named exception, pilot | [ADR-0012](0012-zos-dataset-read-pilot.md). Without it a shared z/OS user does not qualify, because rights on the mainframe differ for each user |
 | E4. GitLab token | named exception | [ADR-0014](0014-gitlab-team-token-gateway.md) |
 | Bearer secrets of the two gateways | a caller's credential, named exceptions | ADR-0014 B1, ADR-0015 B2. Gone without Team models (accepted 2026-12-28) |

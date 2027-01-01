@@ -32,7 +32,7 @@ from rosetta.retrieve.name_sweep import (
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
-    from rosetta.ports import AsyncQdrantReader
+    from rosetta.retrieve.index_door import ControlReader
 
 PATH = "/v1/where-used"
 # The refusals before any scroll (client text: the maintainer approves it): the served
@@ -131,7 +131,7 @@ def _as_ingest_builds(params: object) -> bool:
     )
 
 
-async def phrase_index_state(qdrant: AsyncQdrantReader, collection: str) -> SweepIndex:
+async def phrase_index_state(qdrant: ControlReader, collection: str) -> SweepIndex:
     """The phrase index of the physical collection as its server config reports it. Only
     `present` lets a sweep run."""
     try:

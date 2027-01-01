@@ -26,6 +26,7 @@ from rosetta.eval.judging import (
     parse_relevance_label,
     precision_recall,
 )
+from rosetta.retrieve.index_door import IndexDoor
 
 
 def _hit(cite: str, doc_id: str, text: str = "LFAREA=(1M)") -> dict:
@@ -1239,7 +1240,7 @@ def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, paylo
         def __enter__(self):
             client = super().__enter__()
             monkeypatch.setattr(app_mod, "llm", Model())
-            monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(payloads))
+            monkeypatch.setattr(app_mod, "door", IndexDoor(StoredChunksFake(payloads)))
             return client
 
     prompts: list[str] = []
@@ -1345,7 +1346,7 @@ def test_l2_join_round_trips_the_agent_stream_final(
     entry = {**_entry("EXP-RT", gold=["SYN-0001-00"]), "query": "How do I restart the widget service?"}
     with agent_client(monkeypatch, llm=Model(), search=search,
                       env={"ANSWER_EXPAND_ENABLED": "true"}) as client:
-        monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
+        monkeypatch.setattr(app_mod, "door", IndexDoor(StoredChunksFake(corpus.payloads)))
         pool = client.post("/v1/search", json={"query": entry["query"], "limit": 8}).json()["hits"]
         join = ResponseJoin()
         row = run_query(client, entry, None, pool, temperature=None, stream=True, response_join=join)

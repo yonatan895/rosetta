@@ -274,6 +274,7 @@ def capture_query(
 
     from rosetta.ports import AsyncReaderAdapter
     from rosetta.retrieve.filters import parse_query, query_kind
+    from rosetta.retrieve.index_door import IndexDoor, Scope
     from rosetta.retrieve.query import (
         _dense_search_params,
         _prefetch_leg_points,
@@ -303,7 +304,7 @@ def capture_query(
         sparse_idx, sparse_val = embedder.sparse_query([sparse_query_text(settings, eq)])[0]
         leg_vecs.append((dense_vec, sparse_idx, sparse_val))
     prefetched = asyncio.run(_prefetch_leg_points(
-        word_reader(AsyncReaderAdapter(client), settings), collection, leg_vecs, flt, retry_flts, prefetch_limit,
+        word_reader(IndexDoor(AsyncReaderAdapter(client)).passages(Scope.for_job()), settings), collection, leg_vecs, flt, retry_flts, prefetch_limit,
         _dense_search_params(settings),
     ))
     legs: list[dict[str, Any]] = [

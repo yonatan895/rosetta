@@ -33,7 +33,6 @@ from rosetta.ports import (
     BM25_HEADINGS,
     RERANK_FAILED,
     WORD_SEARCH_ONLY,
-    AsyncQdrantReader,
     AsyncReaderAdapter,
     BatchReader,
     DenseUnavailable,
@@ -60,6 +59,7 @@ from rosetta.retrieve.hebrew import (
     parse_prefixes,
     sparse_variant_text,
 )
+from rosetta.retrieve.index_door import IndexDoor, PassageReader, Scope
 from rosetta.retrieve.name_phrase import (
     dataset_names,
     phrase_filter,
@@ -1152,7 +1152,7 @@ def search(
         )
     return asyncio.run(
         async_search(
-            AsyncReaderAdapter(client),
+            IndexDoor(AsyncReaderAdapter(client)).passages(Scope.for_job()),
             embedder,
             collection,
             query,
@@ -1224,7 +1224,7 @@ class _HeadingWordsReader:
         return await self._reader.query_batch_points(collection_name, requests=requests)
 
 
-def word_reader(client: BatchReader, settings: Settings | None) -> BatchReader:
+def word_reader(client: PassageReader, settings: Settings | None) -> BatchReader:
     """The reader a search's prefetches go through; `client` itself with the key off."""
     if settings is None or not settings.retrieve_heading_entries_enabled:
         return client
@@ -1542,7 +1542,7 @@ async def _printed_form_entries(
 
 
 async def async_search(
-    client: AsyncQdrantReader,
+    client: PassageReader,
     embedder: Embedder,
     collection: str,
     query: str,
@@ -1960,7 +1960,7 @@ async def async_search(
 
 
 async def identifier_lookup(
-    client: AsyncQdrantReader,
+    client: PassageReader,
     embedder: Embedder,
     collection: str,
     identifiers: QueryIdentifiers,

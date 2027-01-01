@@ -138,22 +138,24 @@ async def _main(document: str, member: str | None) -> Receipt:  # pragma: no cov
     from rosetta.config import Settings
     from rosetta.ingest.rules_version import extraction_rules_version
     from rosetta.qdrant_clients import new_async_qdrant_client
+    from rosetta.retrieve.index_door import IndexDoor, Scope
 
     settings = Settings()
-    store = new_async_qdrant_client(settings, uncompressed=True)
+    client = new_async_qdrant_client(settings, uncompressed=True)
+    door = IndexDoor(client)
     model = HttpxLLMClient(settings)
     try:
-        generation = await ServingGate(0.0).generation(store, settings, extraction_rules_version(), fresh=True)
+        generation = await ServingGate(0.0).generation(door.control(), settings, extraction_rules_version(), fresh=True)
         if not generation.servable:
             receipt = Receipt(PROBE)
             receipt.add(CHECK, "fail", reason="not_servable")
             return receipt
         bound = settings.model_copy(update={"qdrant_collection": generation.physical})
         tokenizer = await asyncio.to_thread(build_tokenizer, bound)
-        return await probe(bound, document, member, store=store, model=model, tokenizer=tokenizer,
+        return await probe(bound, document, member, store=door.passages(Scope.for_job()), model=model, tokenizer=tokenizer,
                            release=os.environ.get("IMAGE_SHA", ""))
     finally:
-        await store.close()
+        await client.close()
         closer = getattr(model, "aclose", None) or getattr(model, "close", None)
         if closer is not None:
             result = closer()

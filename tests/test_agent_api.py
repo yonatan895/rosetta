@@ -28,6 +28,7 @@ from rosetta.agent.serving import ServingGate
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.retrieve.index_door import IndexDoor
 from rosetta.retrieve.query import SearchHit
 from tests.fakes import HttpxStreamFake, make_evidence
 from tests.helpers_agent_local import (
@@ -260,7 +261,7 @@ def test_neighbour_expansion_off_keeps_every_answer_hit_as_retrieved(
 
     with agent_client(monkeypatch, llm=FakeLLM(), search=search,
                       env={"ANSWER_SELECT_ENABLED": select, "ANSWER_EXPAND_ENABLED": "false"}) as c:
-        monkeypatch.setattr(app_mod, "qdrant", _NoStoredReads())
+        monkeypatch.setattr(app_mod, "door", IndexDoor(_NoStoredReads()))
         resp = c.post(path, json=payload)
     assert resp.status_code == 200
     body = final(resp)
@@ -288,7 +289,7 @@ def test_neighbour_expansion_on_ships_neighbours_as_their_own_hits(
 
     with agent_client(monkeypatch, llm=FakeLLM(), search=search,
                       env={"ANSWER_EXPAND_ENABLED": "true"}) as c:
-        monkeypatch.setattr(app_mod, "qdrant", stored)
+        monkeypatch.setattr(app_mod, "door", IndexDoor(stored))
         resp = c.post(path, json=payload)
         collection = app_mod.settings.qdrant_collection
     assert resp.status_code == 200
@@ -337,7 +338,7 @@ def test_read_whole_on_packs_the_whole_text_document_under_the_request_deadline(
 
     with agent_client(monkeypatch, llm=FakeLLM(), search=search,
                       env={"READ_WHOLE_ENABLED": "true", "REQUEST_DEADLINE_S": "270"}) as c:
-        monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
+        monkeypatch.setattr(app_mod, "door", IndexDoor(StoredChunksFake(corpus.payloads)))
         resp = c.post(path, json=payload)
     assert resp.status_code == 200 and len(left) == 1 and 200 < left[0] <= 270
     assert [item["text"] for item in final(resp)["supplied_evidence"]] == [f"A#{n}" for n in range(6)]
@@ -364,7 +365,7 @@ def test_the_document_front_reaches_the_terminal_response_with_its_count(
 
     with agent_client(monkeypatch, llm=FakeLLM(), search=search,
                       env={"ANSWER_DOCUMENT_FRONT_CHUNKS": "2", "ANSWER_EXPAND_ENABLED": "false"}) as c:
-        monkeypatch.setattr(app_mod, "qdrant", _LocalStore(corpus))
+        monkeypatch.setattr(app_mod, "door", IndexDoor(_LocalStore(corpus)))
         body = final(c.post(path, json=payload))
     assert body["front_added"] == 2
     assert [item["text"] for item in body["supplied_evidence"]] == ["A#6", "A#0", "A#1"]
@@ -390,7 +391,7 @@ def test_near_passages_reach_the_terminal_response_with_their_count(
     with agent_client(monkeypatch, llm=FakeLLM(), search=search, env={
         "ANSWER_NEAR_TOKENS": "130", "ANSWER_EXPAND_ENABLED": "false", "ANSWER_SELECT_ENABLED": "true",
     }) as c, turn_record.captured(recorded):
-        monkeypatch.setattr(app_mod, "qdrant", _ScoredStore(corpus, {"A#1": (.9, 0), "A#7": (.8, 0)}))
+        monkeypatch.setattr(app_mod, "door", IndexDoor(_ScoredStore(corpus, {"A#1": (.9, 0), "A#7": (.8, 0)})))
         body = final(c.post(path, json=payload))
     assert body["near_added"] == 2
     assert [item["text"] for item in body["supplied_evidence"]] == ["A#4", "A#1", "A#7"]
@@ -418,7 +419,7 @@ def test_an_identifier_that_is_not_filed_reaches_the_answer_its_log_line_and_its
     scoped |= {"query": question} if "query" in payload else {"messages": [{"role": "user", "content": question}]}
     with agent_client(monkeypatch, llm=FakeLLM(), search=lambda *_a, **_k: ([_hit()], "identifier", {}),
                       env={"ANSWER_NOT_FILED_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
-        monkeypatch.setattr(app_mod, "qdrant", Index())
+        monkeypatch.setattr(app_mod, "door", IndexDoor(Index()))
         monkeypatch.setattr(app_mod, "bound_settings", lambda _generation, settings: settings.model_copy(
             update={"qdrant_collection": "physical"}))
         resp = c.post(path, json=scoped)
@@ -451,7 +452,7 @@ def test_a_request_for_a_script_is_planned_as_one_on_both_handlers(
 
     with agent_client(monkeypatch, llm=FakeLLM(), search=search,
                       env={"ANSWER_SCRIPT_PLACES_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
-        monkeypatch.setattr(app_mod, "qdrant", Index())
+        monkeypatch.setattr(app_mod, "door", IndexDoor(Index()))
         body = final(c.post(path, json=sent))
     assert asked == [(request, True)]
     assert {k: v for k, v in body.items() if k.startswith("script_") and isinstance(v, int) and v is not True} == {
@@ -806,7 +807,7 @@ def test_livez_makes_no_upstream_call_but_healthz_does(client, monkeypatch):
         evaluated.append("evaluate_healthz")
         return await real_evaluate()
 
-    for name in ("http", "http_sync", "qdrant", "embedder", "llm", "reranker", "zowe_mcp", "feedback"):
+    for name in ("http", "http_sync", "door", "embedder", "llm", "reranker", "zowe_mcp", "feedback"):
         monkeypatch.setattr(app_mod, name, _UpstreamSpy(name, touched))
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: touched.append("retrieve_search"))
     monkeypatch.setattr(app_mod, "evaluate_healthz", counting_evaluate)
@@ -868,7 +869,7 @@ def test_healthz_representation_drift_degrades(client, monkeypatch):
             return ([SimpleNamespace(payload={})], None)
 
     monkeypatch.setattr(app_mod, "http", _ready_pool())
-    monkeypatch.setattr(app_mod, "qdrant", DriftQdrant())
+    monkeypatch.setattr(app_mod, "door", IndexDoor(DriftQdrant()))
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(0.0))
     resp = client.get("/healthz")
     assert resp.status_code == 503
@@ -886,7 +887,7 @@ def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monke
 
     monkeypatch.setattr(app_mod, "http", _ready_pool())
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(0.0))
-    monkeypatch.setattr(app_mod, "qdrant", ServingManifestQdrant(None, points=True))
+    monkeypatch.setattr(app_mod, "door", IndexDoor(ServingManifestQdrant(None, points=True)))
     body = client.get("/healthz").json()
     assert (body["status"], body["representation"]) == ("degraded", "legacy")
 
@@ -897,7 +898,7 @@ def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monke
         async def scroll(self, *a, **k):
             raise ConnectionError("store blew up: secret")
 
-    monkeypatch.setattr(app_mod, "qdrant", Refused())
+    monkeypatch.setattr(app_mod, "door", IndexDoor(Refused()))
     resp = client.get("/healthz")
     body = resp.json()
     assert resp.status_code == 503
@@ -909,7 +910,7 @@ def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monke
         settings, extraction_rules_version(),
         completion_collection_name(settings), state="pending",
     )
-    monkeypatch.setattr(app_mod, "qdrant", ServingManifestQdrant(pending))
+    monkeypatch.setattr(app_mod, "door", IndexDoor(ServingManifestQdrant(pending)))
     resp = client.get("/healthz")
     body = resp.json()
     assert resp.status_code == 503
@@ -967,7 +968,7 @@ def test_failed_healthz_during_a_store_blip_does_not_refuse_later_requests(clien
         publications=publications,
     )
     monkeypatch.setattr(app_mod, "http", _ready_pool())
-    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([_hit()], "nl", {}))
 
     real_resolution = serving_mod.resolve_published_generation
@@ -1012,7 +1013,7 @@ def test_healthz_store_fault_after_alias_read_does_not_refuse_later_requests(
     import logging
     qd = _faulting_published_store(fault=read)
     monkeypatch.setattr(app_mod, "http", _ready_pool())
-    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([_hit()], "nl", {}))
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(300.0))
 
@@ -1087,7 +1088,7 @@ def test_unservable_generation_refuses_retrieval_with_fixed_503(client, monkeypa
         (ExplodingAliases(points={collection}), 503),  # unknown
         (AliasQdrant(), 200),  # empty install
     ):
-        monkeypatch.setattr(app_mod, "qdrant", qd)
+        monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
         monkeypatch.setattr(app_mod, "serving_gate", ServingGate(0.0))
         assert client.get("/healthz").status_code == healthz_status
         assert client.get("/livez").json() == {"status": "alive"}
@@ -1126,7 +1127,7 @@ def test_gate_degrades_after_metadata_drift_and_recovers(client, monkeypatch):
         return ([_hit()], "nl", {})
 
     monkeypatch.setattr(app_mod, "http", _ready_pool())
-    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
     monkeypatch.setattr(app_mod, "retrieve_search", recording_search)
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(0.0))
 
@@ -1181,7 +1182,7 @@ def test_a_tombstoned_serving_build_serves_and_healthz_signals_until_recovery(cl
         return ([_hit()], "nl", {})
 
     monkeypatch.setattr(app_mod, "http", _ready_pool())
-    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
     monkeypatch.setattr(app_mod, "retrieve_search", recording_search)
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(0.0))
 
@@ -1265,7 +1266,7 @@ def test_request_binds_validated_physical_and_alias_switch_revalidates(client, m
         seen.append(collection)
         return ([_hit()], "nl", {})
 
-    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
     monkeypatch.setattr(app_mod, "retrieve_search", recording_search)
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(60.0))
 
@@ -4623,7 +4624,7 @@ def test_lifespan_closes_what_it_created_not_swapped_doubles(monkeypatch):
     owned = Zowe()
     monkeypatch.setattr(app_mod, "build_zowe_mcp", lambda _settings: owned)
     monkeypatch.setattr(app_mod, "probe_zowe_mcp", lambda _client: None)
-    doubles = {name: Double() for name in ("http", "http_sync", "qdrant", "llm")}
+    doubles = {name: Double() for name in ("http", "http_sync", "door", "llm")}
     with TestClient(app_mod.app):
         for name, double in doubles.items():
             monkeypatch.setattr(app_mod, name, double)
@@ -5494,7 +5495,7 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
         out: dict = {}
         with agent_client(monkeypatch, llm=llm, search=search,
                           env={"ANSWER_EXPAND_ENABLED": "true", "METRICS_ENABLED": "true"}) as c:
-            monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
+            monkeypatch.setattr(app_mod, "door", IndexDoor(StoredChunksFake(corpus.payloads)))
             question = "IEA500I restart the widget service"
             chat = {"messages": [{"role": "user", "content": question}]}
             for name, path, body in (

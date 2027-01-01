@@ -37,6 +37,7 @@ from rosetta.ingest.build import BuildBinding, build_aliases, decode_build_bindi
 from rosetta.ingest.chunk import make_chunk_id
 from rosetta.ingest.publish import publication_metadata_point_id
 from rosetta.ingest.retirement import decode_tombstone, tombstone_point_id
+from rosetta.retrieve.index_door import IndexDoor, Scope
 from tests.fakes import settings_kw
 from tests.helpers_agent_local import set_agent_env
 
@@ -242,7 +243,7 @@ def _world(payload=None, build=BUILD_A, physical="wt405_gen_a", **publish_kw):
 
 
 def _service(qd, access=None, **settings_overrides):
-    return EvidenceService(qd, _settings(**settings_overrides), access or SharedCorpusAccess())
+    return EvidenceService(IndexDoor(qd), Scope.no_limit(), _settings(**settings_overrides), access or SharedCorpusAccess())
 
 
 def _generation(qd, physical, outcome="compatible") -> ServingGeneration:
@@ -790,7 +791,7 @@ async def test_legacy_or_refused_or_foreign_generations_mint_nothing():
     mismatched = replace(_generation(qd, "wt405_gen_a"), physical="wt405_gen_b")
     assert await _service(qd).mint_references(mismatched, [CHUNK]) == {}
 
-    other = EvidenceService(qd, _settings(qdrant_collection="another_corpus"),
+    other = EvidenceService(IndexDoor(qd), Scope.no_limit(), _settings(qdrant_collection="another_corpus"),
                             SharedCorpusAccess())
     assert await other.mint_references(_generation(qd, "wt405_gen_a"), [CHUNK]) == {}
     assert await _service(qd).mint_references(_generation(qd, "wt405_gen_a"), []) == {}
@@ -1057,7 +1058,7 @@ def http(monkeypatch, synthetic_pdf, servable_representation_gate):
 
     with TestClient(app_mod.app) as client:
         qd = _world(serving=True, catalog=SOURCES)
-        monkeypatch.setattr(app_mod, "qdrant", qd)
+        monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
         monkeypatch.setattr(app_mod, "retrieve_search", search)
         monkeypatch.setattr(app_mod, "llm", Llm())
         monkeypatch.setattr(app_mod, "serving_gate", __import__("tests.fakes", fromlist=["x"])
@@ -1247,7 +1248,7 @@ def test_http_sources_bounds_and_cursor_envelopes(http):
 
 def test_http_sources_on_a_build_without_a_catalog_is_503(http):
     qd = _world(serving=True)  # schema-2 receipt: no catalog
-    http.monkeypatch.setattr(http.app, "qdrant", qd)
+    http.monkeypatch.setattr(http.app, "door", IndexDoor(qd))
     _sources_error(_sources(http), 503, "sources_unavailable")
 
 

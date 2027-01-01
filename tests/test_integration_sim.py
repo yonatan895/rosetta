@@ -2746,7 +2746,8 @@ def test_inflight_and_warm_http_readers_keep_verified_generation(
         with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as http:
             query = {"query": "reactor cooling channel", "limit": 10}
             assert texts(http.post("/v1/search", json=query)) == TEXTS
-            original = app_mod.qdrant.query_batch_points
+            reader = app_mod.door._client
+            original = reader.query_batch_points
 
             async def delayed(collection_name, *args, **kwargs):
                 seen.append(collection_name)
@@ -2755,7 +2756,7 @@ def test_inflight_and_warm_http_readers_keep_verified_generation(
                     assert await asyncio.to_thread(release.wait, 30), "publisher never released reader"
                 return await original(collection_name, *args, **kwargs)
 
-            monkeypatch.setattr(app_mod.qdrant, "query_batch_points", delayed)
+            monkeypatch.setattr(reader, "query_batch_points", delayed)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(http.post, "/v1/search", json=query)
                 try:

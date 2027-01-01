@@ -52,7 +52,7 @@ from rosetta.config import load_settings
 from rosetta.ingest.chunk import _JCL_DD_DATA_RE, make_chunks
 from rosetta.ingest.payload import point_payload
 from rosetta.ingest.text_doc import read_text_document
-from rosetta.ports import AsyncQdrantReader
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import (
     CITE_TITLE_MAX_CHARS,
     SearchHit,
@@ -242,7 +242,7 @@ def sent_text(path: Path, root: Path) -> str:
     script_places.log.disabled = True  # its warning is for the agent's log; the reason is said below
     try:
         hit = asyncio.run(script_places.whole_script(
-            cast(AsyncQdrantReader, index), "", points[0], retrieve_payload_fields(load_settings()), 1.0))
+            cast(PassageReader, index), "", points[0], retrieve_payload_fields(load_settings()), 1.0))
     finally:
         script_places.log.disabled = logged
     if hit is not None:

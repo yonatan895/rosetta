@@ -19,7 +19,6 @@ from rosetta.agent.script_request import ScriptRequest
 from rosetta.agent.tokenizer import with_credential
 from rosetta.config import Settings
 from rosetta.ports import (
-    AsyncQdrantReader,
     Embedder,
     LLMClient,
     ModelCredential,
@@ -29,6 +28,7 @@ from rosetta.ports import (
 )
 from rosetta.retrieve.filed import NamedIdentifier, Verdict, read_filed
 from rosetta.retrieve.filters import QueryIdentifiers
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import SearchHit, identifier_lookup, retrieve_payload_fields
 
 type SearchOutcome = tuple[list[SearchHit], str, dict[str, int]]
@@ -39,7 +39,7 @@ type SearchFn = Callable[..., SearchOutcome | Awaitable[SearchOutcome]]
 @dataclass(frozen=True)
 class AgentResources:
     settings: Settings
-    qdrant: AsyncQdrantReader
+    passages: PassageReader
     embedder: Embedder
     reranker: Reranker | None
     llm: LLMClient
@@ -65,7 +65,7 @@ class AgentResources:
         if self.reranker is not None:
             kept["fused_when_rerank_fails"] = True
         hits, kind, timings = await maybe_await(self.search(
-            self.qdrant, self.embedder, settings.qdrant_collection, query,
+            self.passages, self.embedder, settings.qdrant_collection, query,
             product=product, version=version,
             limit=settings.answer_hit_limit if limit is None else limit, settings=settings,
             reranker=self.reranker, **kept,
@@ -80,11 +80,11 @@ class AgentResources:
         # The currency fields are asked for only with the currency line on: off, the call is as before.
         if settings.answer_currency_line_enabled:
             return await identifier_lookup(
-                self.qdrant, self.embedder, settings.qdrant_collection, identifiers, text,
+                self.passages, self.embedder, settings.qdrant_collection, identifiers, text,
                 product=product, version=version, payload_fields=retrieve_payload_fields(settings),
             )
         return await identifier_lookup(
-            self.qdrant, self.embedder, settings.qdrant_collection, identifiers, text,
+            self.passages, self.embedder, settings.qdrant_collection, identifiers, text,
             product=product, version=version,
         )
 
@@ -93,7 +93,7 @@ class AgentResources:
     ) -> list[Verdict]:
         """Whether the validated physical collection (`settings`) holds each identifier, whatever
         its product."""
-        return await read_filed(self.qdrant, self.embedder, settings.qdrant_collection, names)
+        return await read_filed(self.passages, self.embedder, settings.qdrant_collection, names)
 
     async def script_places(
         self, text: str, *, request: ScriptRequest, product: str | None, version: str | None,
@@ -101,7 +101,7 @@ class AgentResources:
     ) -> list[SearchHit]:
         """The first places of a request for a script, from the validated physical collection."""
         return await read_places(
-            self.qdrant, self.embedder, settings.qdrant_collection, text,
+            self.passages, self.embedder, settings.qdrant_collection, text,
             request=request, product=product, version=version, settings=settings,
         )
 
@@ -114,7 +114,7 @@ class AgentResources:
             retrieve=self.retrieve,
             tokenizer=(self.tokenizer if self.tokenizer is None or self.credential is None
                        else with_credential(self.tokenizer, self.credential)),
-            neighbours=self.qdrant,
+            neighbours=self.passages,
             lookup=self.lookup,
             filed=self.filed,
             script_places=self.script_places,

@@ -263,7 +263,6 @@ from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.ports import (
     RERANK_FAILED,
     WORD_SEARCH_ONLY,
-    AsyncQdrantReader,
     ChatMessage,
     Embedder,
     LLMClient,
@@ -278,6 +277,7 @@ from rosetta.program_reader.chart import Chart
 from rosetta.program_reader.complete import ARGUMENT as COMPLETE
 from rosetta.program_reader.complete import Complete, within
 from rosetta.qdrant_clients import new_async_qdrant_client
+from rosetta.retrieve.index_door import IndexDoor, Scope
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
 from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
@@ -302,7 +302,7 @@ log = logging.getLogger("agent")
 settings: Settings
 http: httpx2.AsyncClient
 http_sync: httpx2.Client
-qdrant: AsyncQdrantReader
+door: IndexDoor
 embedder: Embedder
 # The embedder above with WORD_SEARCH_FALLBACK_ENABLED, for the readiness ping; else None.
 word_fallback: WordSearchFallback | None = None
@@ -1065,24 +1065,24 @@ def model_credential(model: ServedModel | None, groups: frozenset[str]) -> Model
 
 
 def resources(
-    model: ServedModel | None = None, credential: ModelCredential | None = None
+    model: ServedModel | None = None, credential: ModelCredential | None = None, *, scope: Scope,
 ) -> AgentResources:
     """Snapshot the lifespan-published clients per request; closes nothing (lifespan owns them).
     `credential` is what `_require_reasoning_model` found; search, which calls no model, has none."""
     return AgentResources(
         settings=_settings_of(model),
-        qdrant=qdrant, embedder=embedder, reranker=reranker,
+        passages=door.passages(scope), embedder=embedder, reranker=reranker,
         llm=llm if model is None else model.llm,
         tokenizer=tokenizer if model is None else model.tokenizer, search=retrieve_search,
         credential=credential,
     )
 
 
-def core_deps(res: AgentResources | None = None) -> AnswerCoreDeps:
+def core_deps(res: AgentResources) -> AnswerCoreDeps:
     """Answer-core deps over a resource view; prompt builders are read from this module at call
     time, so a monkeypatched app_mod drives the production seam."""
     return replace(
-        (res or resources()).core_deps(),
+        res.core_deps(),
         build_messages_fn=build_messages,
         build_chat_messages_fn=build_chat_messages,
         classify_query_complexity_fn=classify_query_complexity,
@@ -1098,7 +1098,7 @@ async def serving_generation() -> ServingGeneration:
     else raise the stable 503 before any retrieval or stream opens."""
     assert serving_gate is not None, "lifespan must initialize the serving gate"
     try:
-        generation = await serving_gate.generation(qdrant, settings, extraction_rules_version())
+        generation = await serving_gate.generation(door.control(), settings, extraction_rules_version())
     except Exception as exc:
         log.error(
             json_log("serving", "representation_unavailable", error_type=type(exc).__name__)
@@ -1942,7 +1942,7 @@ async def _check_count_sources(models: Sequence[ServedModel]) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
+    global settings, http, http_sync, door, embedder, llm, tokenizer, reranker, zowe_mcp
     global splunk_gateway, gitlab_gateway
     global tool_reads_in_flight, site_runner
     global rerank_health, group_statements, word_fallback
@@ -2074,7 +2074,7 @@ async def lifespan(_app: FastAPI):
             uncompressed=True,
         )
         owned.push_async_callback(_close_client, qdrant_client_inst)
-        qdrant = qdrant_client_inst
+        door = IndexDoor(qdrant_client_inst)
         # Fresh per lifespan so no slot or waiter leaks across lifespans; 0 = unlimited.
         admission = AdmissionController(
             settings.request_max_concurrent,
@@ -2091,7 +2091,7 @@ async def lifespan(_app: FastAPI):
         # as unknown and every request still passes the gate (503).
         try:
             generation = await serving_gate.generation(
-                qdrant, settings, extraction_rules_version(), fresh=True
+                door.control(), settings, extraction_rules_version(), fresh=True
             )
         except Exception as exc:  # noqa: BLE001 — exotic transports report unknown
             generation = ServingGeneration(None, "unknown", (type(exc).__name__,))
@@ -2945,7 +2945,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     try:
         assert serving_gate is not None, "lifespan must initialize the serving gate"
         generation = await serving_gate.generation(
-            qdrant, settings, extraction_rules_version(), fresh=True
+            door.control(), settings, extraction_rules_version(), fresh=True
         )
         representation = generation.outcome
         if generation.servable and generation.retirement is not None:
@@ -3027,7 +3027,7 @@ async def _search_response(req, response, owner):
     request_id = request.state.request_id
     started = owner.started
     _require_query_length(request_id, req.query)
-    rsc = resources()
+    rsc = resources(scope=Scope.no_limit())
     generation = await serving_generation()
     bound = bound_settings(generation, settings)
     with use_span(root_span, end_on_exit=False):
@@ -3097,7 +3097,7 @@ async def v1_where_used(request: Request, req: WhereUsedRequest) -> WhereUsedRes
 async def _where_used_response(owner, req):
     request_id, started = owner.request.state.request_id, owner.started
     physical = bound_settings(await serving_generation(), settings).qdrant_collection
-    index = await where_used.phrase_index_state(qdrant, physical)
+    index = await where_used.phrase_index_state(door.control(), physical)
     if index == "unreadable":
         log.warning(json_log(request_id, "where_used", outcome="index_unreadable"))
         raise AppError(503, where_used.UNREADABLE_INDEX_CODE, where_used.UNREADABLE_INDEX_MESSAGE)
@@ -3106,7 +3106,7 @@ async def _where_used_response(owner, req):
         raise AppError(422, where_used.NO_INDEX_CODE, where_used.NO_INDEX_MESSAGE)
     try:
         result = await name_sweep(
-            qdrant, physical, req.name, where_used.sweep_limits(settings),
+            door.passages(Scope.no_limit()), physical, req.name, where_used.sweep_limits(settings),
             scope=sweep_scope(req.product, req.version, req.doc_id),
             prefixes=where_used.sweep_prefixes(settings),
         )
@@ -3199,7 +3199,7 @@ async def _try_draft(owner: _RequestSpan, draft: site_drafts.Draft, groups: froz
         model=None, groups=groups, key_class=None, build=build, question=draft.asked.said, chat=None, origin=None, observed_before=None,
         tools=_ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False, clients=clients), level=None, research_mode=False)
     core_input = AnswerCoreInput(query=draft.asked.said, searched_texts=(draft.asked.said,), hits=[], tool_research=True)
-    await _attach_tool_research(owner, core_input, facts, replace(core_deps(), settings=own, lookup=None), draft=draft)
+    await _attach_tool_research(owner, core_input, facts, replace(core_deps(resources(scope=Scope.no_limit())), settings=own, lookup=None), draft=draft)
     seen = next((one for one in core_input.tool_ledger.observations if isinstance(one, SiteToolObservation)), None) if core_input.tool_ledger else None
     return seen, "" if seen is not None else "its arguments hold a text that Rosetta takes no question with"
 
@@ -3214,9 +3214,9 @@ def _remove_route(route: BaseRoute) -> None:
         app.router.routes.remove(route)
 
 
-def evidence_service() -> EvidenceService:
+def evidence_service(scope: Scope) -> EvidenceService:
     """The exact-evidence service, built at call time so seams swap as for core_deps()."""
-    return EvidenceService(qdrant, settings, evidence_access)
+    return EvidenceService(door, scope, settings, evidence_access)
 
 
 async def _mint_references(
@@ -3224,7 +3224,7 @@ async def _mint_references(
 ) -> dict[str, str]:
     """Best-effort exact-read references for served hits; a fault yields `reference: null`."""
     try:
-        return await evidence_service().mint_references(generation, [h.chunk_id for h in hits])
+        return await evidence_service(Scope.no_limit()).mint_references(generation, [h.chunk_id for h in hits])
     except Exception as exc:  # noqa: BLE001
         log.warning(json_log(request_id, "evidence_mint", error=error_type(exc)))
         return {}
@@ -3260,7 +3260,7 @@ async def _evidence_response(owner, reference, max_bytes, product, version):
     request = owner.request
     request_id, started = owner.request.state.request_id, owner.started
     try:
-        evidence = await evidence_service().read_evidence(
+        evidence = await evidence_service(Scope.no_limit()).read_evidence(
             TrustedCaller(), reference, max_bytes=max_bytes, product=product, version=version,
         )
     except EvidenceFailure as exc:
@@ -3336,7 +3336,7 @@ async def _sources_response(owner, limit, cursor, product, version):
             raise AppError(503, "representation_unavailable", _REPRESENTATION_UNAVAILABLE)
         served = generation.binding.build_id
     try:
-        page = await evidence_service().list_sources(
+        page = await evidence_service(Scope.no_limit()).list_sources(
             TrustedCaller(), limit=limit, cursor=cursor, served_build=served,
             product=product, version=version,
         )
@@ -3845,7 +3845,7 @@ async def _answer_response(
     model = await _choose_model(owner, req.model_id)
     _require_message(request_id, req.query, req.splunk_context, req.product, req.version)
     groups: frozenset[str] = frozenset()  # the route takes no statement of a user's groups
-    rsc = resources(model, _require_reasoning_model(request_id, model, groups, "answer"))
+    rsc = resources(model, _require_reasoning_model(request_id, model, groups, "answer"), scope=Scope.no_limit())
     bound, build = await serving_settings(model)
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
@@ -4186,7 +4186,7 @@ async def _prepare_chat_local(
     # `model` reports what ran (always the served reasoning model); the caller field is ignored.
     llm_model = settings.require_reasoning_model()
 
-    deps = core_deps(resources(model, credential))
+    deps = core_deps(resources(model, credential, scope=Scope.no_limit()))
     bound, build = await serving_settings(model)
     return _ChatLocal(turn, replace(deps, settings=bound), build, llm_model)
 
@@ -4701,7 +4701,8 @@ async def _chat_response(
         return _state_of_play_response(req, owner, model, groups, effort)
     if (ordered := _job_order(req, owner, groups, settings)) is not None:
         drafts = isinstance(ordered, program_orders.Draft)
-        own = resources(model, _require_reasoning_model(request_id, model, groups, owner.endpoint)) if drafts else None
+        own = None if not drafts else resources(
+            model, _require_reasoning_model(request_id, model, groups, owner.endpoint), scope=Scope.nothing())
         return owner.stream(_job_stream(owner, ordered, settings.require_reasoning_model(), own), keepalive=True, media_type="text/event-stream")
     require_research_mode(req.research_mode, settings)
     observed = _observed_before(req.messages, req.history.summary)
@@ -5059,7 +5060,7 @@ def _state_of_play_response(
     owner.before_answer = True
     return owner.stream(
         _state_of_play_stream(
-            owner, resources(model, credential), draft,
+            owner, resources(model, credential, scope=Scope.nothing()), draft,
             effort or settings.llm_reasoning_effort_simple, temperature, cap, llm_model,
         ),
         keepalive=True,

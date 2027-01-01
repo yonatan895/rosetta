@@ -119,18 +119,20 @@ async def _excerpts(app: Any, collection: str, part: ReplayPart) -> tuple[list[A
     again, and how many the index lost or changed."""
     from rosetta.agent.replay_part import text_digest
     from rosetta.agent.script_places import whole_script
+    from rosetta.retrieve.index_door import Scope
     from rosetta.retrieve.query import hit_from_payload, retrieve_payload_fields
 
+    passages = app.door.passages(Scope.for_job())
     ids = [e.id for e in part.excerpts]
     places = {e.id: (e.placed_as, e.placed_for or "") for e in part.excerpts}
     found: dict[str, Any] = {}
     for at in range(0, len(ids), _FETCH_BATCH):
-        for record in await app.qdrant.retrieve(collection, ids[at:at + _FETCH_BATCH], with_payload=True):
+        for record in await passages.retrieve(collection, ids[at:at + _FETCH_BATCH], with_payload=True):
             hit = hit_from_payload(str(record.id), record.payload or {}, 0.0)
             kind, languages = places[hit.chunk_id]
             if kind == "shelf":
                 # Its text is that of its file, joined from the passages as it was then.
-                script = await whole_script(app.qdrant, collection, record, retrieve_payload_fields(app.settings), 0.0)
+                script = await whole_script(passages, collection, record, retrieve_payload_fields(app.settings), 0.0)
                 hit = hit if script is None else script.as_placed(kind, script.parts(), languages)
             elif kind is not None:
                 hit = hit.as_placed(kind, languages=languages)
@@ -146,13 +148,15 @@ async def _named_documents(app: Any, collection: str, comment: str) -> tuple[fro
     from qdrant_client import models
 
     from rosetta.retrieve.filters import parse_query
+    from rosetta.retrieve.index_door import Scope
 
     numbers = parse_query(comment).doc_ids
     words = {w.strip(".-_") for w in re.findall(r"[\w.-]{3,128}", comment)}
     wanted = sorted({*numbers, *words, *(w.upper() for w in words), *(w.lower() for w in words)} - {""})
+    passages = app.door.passages(Scope.for_job())
     named: set[str] = set()
     while wanted and len(named) < _NAMED_MAX:
-        records, _ = await app.qdrant.scroll(collection, scroll_filter=models.Filter(
+        records, _ = await passages.scroll(collection, scroll_filter=models.Filter(
             must=[models.FieldCondition(key="doc_id", match=models.MatchAny(any=wanted))],
             must_not=[models.FieldCondition(key="doc_id", match=models.MatchAny(any=sorted(named)))] if named else None,
         ), limit=1, with_payload=["doc_id"])
@@ -183,6 +187,7 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
     from rosetta.agent.answer_core import AnswerCoreInput, execute_answer_core, plan_search
     from rosetta.agent.replay_part import text_digest
     from rosetta.ports import ChatMessage
+    from rosetta.retrieve.index_door import Scope
 
     telemetry = case["telemetry"]
     done = Replayed()
@@ -196,7 +201,8 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
     if served is None and model_id and model_id != app.settings.llm_model_id:
         done.notes.append(MODEL_GONE)
     settings, _build = await app.serving_settings(served)
-    deps = replace(app.core_deps(app.resources(served, app.model_credential(served, frozenset()))), settings=settings)
+    deps = replace(app.core_deps(app.resources(
+        served, app.model_credential(served, frozenset()), scope=Scope.for_job())), settings=settings)
 
     named, unknown = await _named_documents(app, settings.qdrant_collection, rating["comment"] if rating else "")
     if unknown:

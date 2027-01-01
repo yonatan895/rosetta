@@ -73,7 +73,6 @@ from rosetta.agent.core_ports import (
     RetrievalResult,
     Retriever,
     ScriptPlaces,
-    StoredChunkReader,
 )
 from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
 from rosetta.agent.images import TurnImages, image_count
@@ -89,6 +88,7 @@ from rosetta.logs import error_type
 from rosetta.ports import WORD_SEARCH_ONLY, ChatMessage, Tokenizer, TokenUsage
 from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import marker_prefixes
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import SearchHit, window_slot
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
@@ -201,7 +201,7 @@ class AnswerCoreDeps:
     build_chat_messages_fn: PromptBuilder[list[ChatMessage]] | None = None
     classify_query_complexity_fn: ComplexityClassifier | None = None
     # Neighbour expansion reads (ANSWER_EXPAND_ENABLED); None: the stage falls back.
-    neighbours: StoredChunkReader | None = None
+    neighbours: PassageReader | None = None
     # Exact identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None: none run.
     lookup: IdentifierLookup | None = None
     # Whether the index holds an identifier (ANSWER_NOT_FILED_ENABLED); None: nothing is claimed.

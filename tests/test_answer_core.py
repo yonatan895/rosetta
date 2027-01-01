@@ -1538,7 +1538,7 @@ async def test_use_case_runs_on_explicit_resources_and_borrows_the_model(stream,
 
     model = AsyncModel() if async_edges else Model()
     resources = AgentResources(
-        settings=_settings(), qdrant=qdrant, embedder=embedder, reranker=reranker,  # type: ignore[arg-type]
+        settings=_settings(), passages=qdrant, embedder=embedder, reranker=reranker,  # type: ignore[arg-type]
         llm=model, tokenizer=None,  # type: ignore[arg-type]
         search=async_search if async_edges else sync_search,
     )
@@ -1571,14 +1571,17 @@ def test_the_core_is_handed_typed_calls_that_read_and_no_storage_client():
 
     from rosetta.agent.core_ports import AnswerModel, Retriever
     from rosetta.ports import QdrantPoints
+    from rosetta.retrieve.index_door import PassageReader
 
     handed = get_type_hints(AnswerCoreDeps)
     assert (handed["llm"], handed["retrieve"]) == (AnswerModel, Retriever)
     kinds = {get_origin(kind) or kind for hint in handed.values() for kind in get_args(hint) or (hint,)}
     ports = {kind for kind in kinds if is_protocol(kind)}
-    assert kinds - ports == {Settings, type(None)}
+    assert kinds - ports == {Settings, PassageReader, type(None)}
     assert set().union(*map(get_protocol_members, ports)) == {
-        "__call__", "chat", "stream", "retrieve", "scroll", "count_tokens", "count_messages"}
+        "__call__", "chat", "stream", "count_tokens", "count_messages"}
+    assert {name for name in vars(PassageReader) if name[0] != "_"} == {
+        "query_points", "query_batch_points", "scroll", "count", "retrieve"}
     assert get_protocol_members(Retriever) == {"__call__"} and "__call__" not in get_protocol_members(QdrantPoints)
 
 

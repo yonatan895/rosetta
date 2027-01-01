@@ -807,9 +807,10 @@ def serving_generation(client, settings):
     from rosetta.agent.serving import resolve_published_generation
     from rosetta.ingest.rules_version import extraction_rules_version
     from rosetta.ports import AsyncReaderAdapter
+    from rosetta.retrieve.index_door import IndexDoor
 
     return asyncio.run(
-        resolve_published_generation(AsyncReaderAdapter(client), settings, extraction_rules_version())
+        resolve_published_generation(IndexDoor(AsyncReaderAdapter(client)).control(), settings, extraction_rules_version())
     )
 
 

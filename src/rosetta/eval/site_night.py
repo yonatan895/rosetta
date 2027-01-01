@@ -1900,12 +1900,13 @@ class SiteIdentity:
         from rosetta.agent.serving import ServingGate
         from rosetta.ingest.rules_version import extraction_rules_version
         from rosetta.qdrant_clients import new_async_qdrant_client
+        from rosetta.retrieve.index_door import IndexDoor
 
         async def read() -> Any:
             client = new_async_qdrant_client(self._settings)
             try:
                 return await ServingGate(0.0).generation(
-                    client, self._settings, extraction_rules_version(), fresh=True)
+                    IndexDoor(client).control(), self._settings, extraction_rules_version(), fresh=True)
             finally:
                 await client.close()
 

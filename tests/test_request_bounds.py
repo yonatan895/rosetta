@@ -23,6 +23,7 @@ from rosetta.agent.admission import AdmissionController, AdmissionRejected, Body
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.ingest.bounds import EmbedInputTooLarge
 from rosetta.ports import ChatResult, TokenUsage
+from rosetta.retrieve.index_door import IndexDoor
 from tests import helpers_agent_clock as agent_clock
 from tests.helpers_agent_local import set_agent_env, sse_events
 from tests.helpers_groups import permit_live_sources
@@ -665,7 +666,7 @@ def test_exact_storage_read_shares_admission_and_releases_for_next_request(env, 
         search = InstantSearch()
         async with _serving(env, search), contextlib.AsyncExitStack() as cleanup:
             cleanup.callback(gate.set)  # release the parked read even on failure
-            env.setattr(app_mod, "qdrant", qd)
+            env.setattr(app_mod, "door", IndexDoor(qd))
             ref = _expected_ref(BUILD_A, _expected_envelope())
             holder = _Call(f"/v1/evidence/{ref}", {}, "max_bytes=4" if termination == "refusal" else "", method="GET").start()
             await asyncio.wait_for(entered.wait(), 2)

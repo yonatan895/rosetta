@@ -30,8 +30,9 @@ from rosetta.ingest.chunk import (
     _overlap_seed,
     units_for_text,
 )
-from rosetta.ports import AsyncQdrantReader, DenseUnavailable, Embedder
+from rosetta.ports import DenseUnavailable, Embedder
 from rosetta.retrieve.filters import build_scope_filter
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import (
     RRF_WEIGHTS_NL,
     ScriptPlace,
@@ -124,7 +125,7 @@ def is_whole_example(language: ScriptLanguage, text: str) -> bool:
 
 
 async def read_places(
-    client: AsyncQdrantReader, embedder: Embedder, collection: str, text: str, *,
+    client: PassageReader, embedder: Embedder, collection: str, text: str, *,
     request: ScriptRequest, product: str | None, version: str | None, settings: Settings,
 ) -> list[SearchHit]:
     """The passages for the first places, in their order: up to two sections of guidance and, for a new
@@ -219,7 +220,7 @@ def _in_the_room_of_one(scripts: dict[ScriptLanguage, SearchHit]) -> dict[Script
 
 
 async def whole_script(
-    client: AsyncQdrantReader, collection: str, point: models.ScoredPoint | models.Record,
+    client: PassageReader, collection: str, point: models.ScoredPoint | models.Record,
     fields: tuple[str, ...], score: float,
 ) -> SearchHit | None:
     """The script that a passage belongs to as one excerpt, or None and one warning: a part of an approved

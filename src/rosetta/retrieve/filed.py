@@ -21,7 +21,8 @@ from typing import Literal
 
 from qdrant_client import models
 
-from rosetta.ports import BatchReader, Embedder
+from rosetta.ports import Embedder
+from rosetta.retrieve.index_door import PassageReader
 
 type NamedFamily = Literal["message_id", "system_code", "doc_number"]
 type Verdict = Literal["filed", "absent", "unknown"]
@@ -283,7 +284,7 @@ def _text(point: models.ScoredPoint) -> str:
 
 
 async def read_filed(
-    client: BatchReader, embedder: Embedder, collection: str, names: Sequence[NamedIdentifier],
+    client: PassageReader, embedder: Embedder, collection: str, names: Sequence[NamedIdentifier],
 ) -> list[Verdict]:
     """One verdict for each name, in order, from at most three requests over the whole collection. Any
     failure is raised: a caller that catches it knows nothing."""

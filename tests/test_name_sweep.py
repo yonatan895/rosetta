@@ -12,7 +12,9 @@ import pytest
 from qdrant_client import QdrantClient, models
 
 from rosetta.ingest.qdrant_io import _KEYWORD_INDEXES, TEXT_PHRASE_INDEX
+from rosetta.ports import AsyncReaderAdapter
 from rosetta.retrieve import name_sweep
+from rosetta.retrieve.index_door import IndexDoor
 from rosetta.retrieve.name_sweep import (
     SweepLimits,
     coverage_line,
@@ -90,7 +92,7 @@ def test_a_name_counts_only_where_it_stands_whole(name, text, found):
 
 
 def test_a_sweep_returns_every_chunk_that_holds_the_name_grouped_by_member(store):
-    result = asyncio.run(sweep(store, "gen", "PROD.PAY.MASTER", WIDE))
+    result = asyncio.run(sweep(AsyncReaderAdapter(store), "gen", "PROD.PAY.MASTER", WIDE))
     assert [(g.doc_id, g.heading, [m.chunk_id for m in g.matches], g.mentions)
             for g in result.groups] == [
         ("SITE-JCLLIB-PROD-20261210", "GLJOB1", ["5"], 1),
@@ -109,7 +111,7 @@ def test_a_sweep_returns_every_chunk_that_holds_the_name_grouped_by_member(store
 
 def test_a_scope_keeps_the_sweep_inside_one_document(store):
     scope = name_sweep.scope_filter(doc_id="SITE-PROC-RESTORE")
-    result = asyncio.run(sweep(store, "gen", "PROD.PAY.MASTER", WIDE, scope=scope))
+    result = asyncio.run(sweep(AsyncReaderAdapter(store), "gen", "PROD.PAY.MASTER", WIDE, scope=scope))
     assert [g.doc_id for g in result.groups] == ["SITE-PROC-RESTORE"]
 
 
@@ -173,7 +175,7 @@ def _ticking(step):
 def test_a_sweep_says_not_all_searched_at_each_ceiling(store, monkeypatch, limits, page, clock, cut):
     monkeypatch.setattr(name_sweep, "SCROLL_PAGE", page)
     kwargs = {"clock": clock} if clock else {}
-    result = asyncio.run(sweep(store, "gen", "PROD.PAY.MASTER", limits, **kwargs))
+    result = asyncio.run(sweep(AsyncReaderAdapter(store), "gen", "PROD.PAY.MASTER", limits, **kwargs))
     assert result.cut == cut
     assert ("not all searched" in coverage_line(result)) is (cut != "none")
 
@@ -228,7 +230,7 @@ def agent(monkeypatch, store, servable_representation_gate):
         set_agent_env(monkeypatch, **env)
         served = _Served(store, schema if schema is not None else _schema(True))
         stack.append(TestClient(app_mod.app).__enter__())
-        monkeypatch.setattr(app_mod, "qdrant", served)
+        monkeypatch.setattr(app_mod, "door", IndexDoor(served))
         return stack[-1], served
 
     stack = []
@@ -300,7 +302,7 @@ def test_the_site_check_prints_counts_and_states_only(store):
     from rosetta.tools.name_sweep_count import counts
     from tests.fakes import ServingGateFake
 
-    code, out = asyncio.run(counts(_Served(store, _schema(True)), Settings(_env_file=None),
+    code, out = asyncio.run(counts(IndexDoor(_Served(store, _schema(True))), Settings(_env_file=None),
                                    "PROD.PAY.MASTER", gate=ServingGateFake(physical="gen")))
     assert code == 0
     assert out == {"outcome": "swept", "documents": 2, "members_or_sections": 3, "chunks": 4,
