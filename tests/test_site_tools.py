@@ -1132,6 +1132,8 @@ def test_a_folder_with_a_name_that_no_tool_may_have_stops_no_other_tool(clone, n
 
 def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, monkeypatch, tmp_path, capsys):
     where = str(clone.folder)
+    (clone.folder / "scripts/airgap").mkdir(parents=True)  # as a project has it whose pipeline runs check: no reason to take it for the release
+    (clone.folder / "scripts/airgap/site_tools.py").write_text("")
     first = clone({"site_compare": USEFUL["site_compare"]})
     _git(clone.folder, "remote", "set-head", "origin", "--auto")
     _git(clone.folder, "checkout", "-qb", "change")
@@ -1151,13 +1153,28 @@ def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, monkeypa
         for folder in ([], [str(tmp_path)]):
             assert site_tools.main(["deploy", first, *folder]) == 2
             told = capsys.readouterr().err
-            assert f"is no clone of the project with the tools. Name its folder: {site_tools.SELF} deploy {first} DIR" in told and "fetch" not in told
+            assert f"name that one after {first}" in told and "fetch" not in told
+    with monkeypatch.context() as other:  # a clone of another account: git has the reason and what to type
+        for name, value in (("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null")):
+            other.setenv(name, value)
+        assert site_tools.main(["deploy", first, where]) == 2
+        assert re.search("dubious ownership.* git config --global --add safe.directory ", capsys.readouterr().err)
     assert namespace.config is None
     # git may be told to show another object in the place of one; the bytes of the commit stay what they are.
     _git(clone.folder, "replace", f"{first}:site_compare/tool.py", f"{inside}:site_total/tool.py")
     assert site_tools.main(["deploy", first, where]) == 0
     assert namespace.config["data"]["site_compare.tool.py"] == USEFUL["site_compare"][1].decode()
     assert "1 newer on origin/main" in capsys.readouterr().out
+
+    # More is wrong than is printed: the command for the rest works as it stands there, whatever is checked out.
+    form, code, cases = USEFUL["site_total"]
+    many = json.dumps([{**json.loads(cases)[0], "must_hold": [f"word-{n}"]} for n in range(8)]).encode()
+    wrong = clone({"site_many": (form.replace(b"site_total", b"site_many"), code, many)})
+    clone({"site_total": USEFUL["site_total"]})
+    assert site_tools.main(["deploy", wrong, where]) == 1
+    _, command = capsys.readouterr().out.split("    and 3 more. To see all: ")
+    done = subprocess.run(command.split("\n")[0].replace("python3", sys.executable), shell=True, cwd=site_tools.ROOT, capture_output=True, text=True, check=False)
+    assert done.returncode == 1 and all(f"word-{n}" in done.stdout for n in range(8)), done
 
 
 def test_a_deploy_that_breaks_off_or_meets_another_leaves_a_whole_set(clone, namespace, capsys):

@@ -48,6 +48,7 @@ import os
 import pwd
 import re
 import resource
+import shlex
 import shutil
 import signal
 import socket
@@ -188,11 +189,15 @@ def guide() -> str:
     return re.sub(r"<<(\w+)>>", lambda place: places[place[1]], Path(__file__).with_name("site_tools_guide.md").read_text(encoding="utf-8"))
 
 
-def _git(project: Path, *words: str) -> bytes | None:
+def _ran(project: Path, *words: str) -> subprocess.CompletedProcess[bytes]:
     try:
-        done = subprocess.run(["git", "-C", str(project), *words], capture_output=True, check=False, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
-    except OSError:
-        return None
+        return subprocess.run(["git", "-C", str(project), *words], capture_output=True, check=False, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
+    except OSError as error:
+        return subprocess.CompletedProcess(words, 127, b"", f"git cannot be run: {error.strerror}".encode())
+
+
+def _git(project: Path, *words: str) -> bytes | None:
+    done = _ran(project, *words)
     return done.stdout if done.returncode == 0 else None
 
 
@@ -478,11 +483,14 @@ def of_commit(project: Path, asked: str) -> tuple[str, str, dict[str, list[bytes
         raise Refused(f"there is no folder {project}")
     if not re.fullmatch(r"[0-9a-f]{7,64}", asked):
         raise Refused("name the commit by 7 or more of its digits, as the merge request shows it")
-    top = _git(project, "rev-parse", "--show-toplevel")
-    if not top or (Path(os.fsdecode(top).rstrip("\n")) / "scripts/airgap/site_tools.py").is_file():  # a fetch there would fetch the release
-        raise Refused(f"{'this folder' if project == Path() else project} is no clone of the project with the tools. Name its folder: {SELF} deploy {asked} DIR")
     commit = (_git(project, "rev-parse", "--verify", "--quiet", f"{asked}^{{commit}}") or b"").decode().strip()
     if not commit:
+        where, other = "this folder" if project == Path() else project, f"If another folder is the clone, name that one after {asked}"
+        up = _ran(project, "rev-parse", "--show-cdup")
+        if up.returncode:
+            raise Refused(f"git reads no clone of the project with the tools in {where}. {other}. Git says: {contract.visible(' '.join(up.stderr.decode('utf-8', 'replace').split()))}")
+        if (project / os.fsdecode(up.stdout).rstrip("\n")).resolve() == ROOT:  # a fetch here would fetch the release
+            raise Refused(f"{where} belongs to this release, and it has no commit {asked}. {other}")
         raise Refused(f"{project} has no commit {asked}. Run: git -C {project} fetch origin")
     default = (_git(project, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or b"").decode().strip()
     if not default:
@@ -641,7 +649,8 @@ def deploy(asked: str, project: Path, qualify: bool = False, model_id: str = "")
             for _, text in wrong[:TOLD_MAX]:
                 print("    " + contract.visible(text.replace("\n", " ")), flush=True)
             if len(wrong) > TOLD_MAX:
-                print(f"    and {len(wrong) - TOLD_MAX} more: {SELF} check names all in a clone with {commit[:12]} checked out")
+                there = shlex.quote(str(project))
+                print(f"    and {len(wrong) - TOLD_MAX} more. To see all: git -C {there} checkout -q --detach {commit[:12]} && {SELF} check {there}")
             left_out.append({"tool": contract.visible(name), "where": contract.visible(wrong[0][0])})
         else:
             assert not isinstance(files, str)
