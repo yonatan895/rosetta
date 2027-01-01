@@ -19,7 +19,8 @@ With --embed-model, --embed-revision and --dense-dim, the deploying release's se
 under the same rules is held to them too: embedding_changed (also printed: `LIVE`, and `CHANGED
 <setting>` for each that differs), which that release's agent refuses as well.
 `rollback --to PHYSICAL` re-points the alias at a retained generation it published (going back across
-a rules change: docs/install_and_ops.md "What the re-embed means").
+a rules change: docs/install_and_ops.md "What the re-embed means"). With `--access`, the site's table of
+who may read which label (ADR-0037), it refuses while a document would open, unless `--documents-open-ok`.
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
 """
 
@@ -220,7 +221,38 @@ def forward_generations(store: Qdrant, logical: str, rules: str) -> list[str]:
     return sorted(found)
 
 
-def repoint(store: Qdrant, logical: str, target: str) -> None:
+def opened(store: Qdrant, live: str, target: str, readers: dict[str, set[str]]) -> dict[str, int]:
+    """How many documents of each label a group could read in `target` and not in `live`, where the
+    document has a stricter label or is no more. `readers` are the groups of each label; a label that
+    is not there has none. A document is the same by its bytes, else by its name, and of several with
+    one name in `live` the strictest counts."""
+    def found(build: str, key: str, **label: object) -> set[str]:
+        hits = store.call("POST", f"/collections/{_q(build)}/facet", {"key": key, "filter": label, "limit": 10_000_000, "exact": True})
+        return {str(hit["value"]) for hit in (hits or {}).get("hits", [])}
+
+    def has(key: str, values: list[str]) -> dict:
+        return {"key": key, "match": {"any": values}}
+
+    now: dict[str, dict[str, set[str]]] = {"sha256": {}, "doc_id": {}}
+    for key, groups_of in now.items():
+        for label, groups in readers.items():
+            for one in found(live, key, must=[has("access_label", [label])]):
+                groups_of[one] = groups_of.get(one, groups) & groups
+        groups_of.update({one: set() for one in found(live, key, must_not=[has("access_label", list(readers))])})
+    counts = {}
+    for label, groups in readers.items():
+        of_label = has("access_label", [label])
+        then = found(target, "sha256", must=[of_label])
+        opens = {one for one in then & set(now["sha256"]) if groups - now["sha256"][one]}
+        if changed := then - set(now["sha256"]):
+            opens |= {name for name in found(target, "doc_id", must=[of_label, has("sha256", sorted(changed))])
+                      if groups - now["doc_id"].get(name, set())}
+        if opens:
+            counts[label] = len(opens)
+    return counts
+
+
+def repoint(store: Qdrant, logical: str, target: str, access: dict | None = None, open_ok: bool = False) -> None:
     """One atomic alias call: `logical` -> `target`, a retained generation this alias published
     (its publication record names both) with a readable manifest. The generation the alias leaves
     is kept; nothing is deleted."""
@@ -235,6 +267,16 @@ def repoint(store: Qdrant, logical: str, target: str) -> None:
     refusal = repoint_refusal(store, logical, target, aliases)
     if refusal is not None:
         raise Refusal(refusal)
+    if access is not None:
+        opens = opened(store, aliases[logical], target, {
+            label: set(groups) - set(access["everything"]) for label, groups in access["labels"].items()})
+        if opens and not open_ok:
+            raise Refusal(
+                f"E_REPOINT_OPENS: in {target} groups could read documents that are closed to them now or no longer there: "
+                + ", ".join(f"{count} with the label {label}" for label, count in sorted(opens.items()))
+                + ". Nothing changed. Take the service away from those groups first, or accept it with --documents-open-ok; "
+                "one ordinary ingest run puts the labels of today back")
+        print(f"STATE access: {sum(opens.values())} documents open to more groups than now")
     actions = [{"delete_alias": {"alias_name": logical}},
                {"create_alias": {"collection_name": target, "alias_name": logical}}]
     if store.call("POST", "/collections/aliases", {"actions": actions}) is not True:
@@ -256,6 +298,8 @@ def main(argv: list[str], stdin_key: str) -> int:
     parser.add_argument("--embed-revision", dest="EMBED_MODEL_REVISION")
     parser.add_argument("--dense-dim", dest="DENSE_DIM")
     parser.add_argument("--to", default=None)
+    parser.add_argument("--access", type=json.loads, default=None)
+    parser.add_argument("--documents-open-ok", action="store_true")
     args = parser.parse_args(argv)
     names = [args.collection] + ([args.to] if args.to is not None else [])
     if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}", name) for name in names):
@@ -298,7 +342,7 @@ def main(argv: list[str], stdin_key: str) -> int:
                     print(f"FORWARD {forward}")
             print(f"LAYOUT {code}")
         else:
-            repoint(store, args.collection, args.to)
+            repoint(store, args.collection, args.to, args.access, args.documents_open_ok)
     except Refusal as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return EXIT_REFUSED

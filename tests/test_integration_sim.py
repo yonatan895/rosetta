@@ -3726,9 +3726,9 @@ def _stop(proc: subprocess.Popen | None) -> None:
             proc.kill()
 
 
-def _alias_target(qdrant_url: str) -> str | None:
+def _alias_target(qdrant_url: str, alias: str = UPGRADE_ALIAS) -> str | None:
     aliases = httpx2.get(f"{qdrant_url}/aliases", timeout=10).json()["result"]["aliases"]
-    return next((a["collection_name"] for a in aliases if a["alias_name"] == UPGRADE_ALIAS), None)
+    return next((a["collection_name"] for a in aliases if a["alias_name"] == alias), None)
 
 
 def _collections(qdrant_url: str) -> set[str]:
@@ -3792,11 +3792,11 @@ def _search(url: str, query: str = UPGRADE_QUERY) -> httpx2.Response:
     return httpx2.post(f"{url}/v1/search", json={"query": query}, timeout=30)
 
 
-def _layout_run(qdrant_url: str, *args: str) -> subprocess.CompletedProcess:
+def _layout_run(qdrant_url: str, *args: str, alias: str = UPGRADE_ALIAS) -> subprocess.CompletedProcess:
     """scripts/airgap/legacy_layout.py, the deploy preflight and the going-back step, as run."""
     return subprocess.run(
         [sys.executable, "-I", str(REPO_ROOT / "scripts" / "airgap" / "legacy_layout.py"), *args,
-         "--collection", UPGRADE_ALIAS],
+         "--collection", alias],
         input="sim-writer-key\n", env={"QDRANT_URL": qdrant_url, "PATH": os.environ.get("PATH", "")},
         capture_output=True, text=True, check=False)
 
@@ -4491,13 +4491,19 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
 
     ingest(first, publish=True)
     with served(first) as (ask, *_):
-        earlier = references(ask)
+        earlier, before = references(ask), _alias_target(qdrant_url, ACCESS_ALIAS)
         listed = ask({"All"}, "GET", "/v1/sources?limit=5").json()
         assert len(listed["sources"]) == 5
     ingest(second)
     with served(second) as (ask, *_):
         current = references(ask)
         assert len(ask({"All"}, "GET", "/v1/sources?limit=200").json()["sources"]) == len(marks)
+    # Going back to the build before opens the shelf that everybody read there, and the one that the second group did.
+    table = json.dumps({"everything": ["All"], "labels": {label: sorted(groups) for label, groups in granted.items()}})
+    back = ("rollback", "--to", before, "--access", table)
+    refused, now = _layout_run(qdrant_url, *back, alias=ACCESS_ALIAS), _alias_target(qdrant_url, ACCESS_ALIAS)
+    assert refused.returncode == 4 and ": 3 with the label everyone, 3 with the label team-a. Nothing changed." in refused.stderr
+    assert now not in (None, before)
     orphan = rnd.choice(sorted(marks))
     writer = QdrantClient(url=qdrant_url, timeout=30)
     writer.delete_payload(ACCESS_ALIAS, ["access_label"], points=models.Filter(must=[
@@ -4546,3 +4552,41 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
             list(together.map(everything_of, everybody))
     assert set(played) == {(method, path.partition("{")[0]) for method, path in READS} and given
     assert len(played) == 419
+    assert _layout_run(qdrant_url, *back, "--documents-open-ok", alias=ACCESS_ALIAS).returncode == 0
+    assert _alias_target(qdrant_url, ACCESS_ALIAS) == before
+
+
+def test_going_back_counts_each_document_that_a_group_could_read_there_and_cannot_now(qdrant_url):
+    """ADR-0037. The oracle asks for each document and group by itself. Labels change, documents come, go and get new text, and names repeat."""
+    import random
+
+    from qdrant_client import QdrantClient, models
+    from scripts.airgap import legacy_layout
+    rnd, client, opening = random.Random(37), QdrantClient(url=qdrant_url, timeout=30), 0
+    labels, names = ["everyone", "team-a", "team-b", "unnamed", None], [f"sim-back-{uuid.uuid4().hex[:8]}" for _ in range(2)]
+    for name in names:
+        client.create_collection(name, vectors_config={})
+        for key in ("sha256", "doc_id", "access_label"):
+            client.create_payload_index(name, key, models.PayloadSchemaType.KEYWORD)
+    for _ in range(12):
+        granted = {label: {group for group in "xyz" if rnd.random() < 0.5} for label in labels[:3]}
+        build = [(f"{n:02}-{rnd.randrange(3)}", rnd.choice(labels), f"name-{rnd.randrange(25)}") for n in range(20)]
+        builds = [{one[0]: one for one in (*build, *((f"{rnd.randrange(20):02}-{rnd.randrange(3)}", rnd.choice(labels), f"name-{rnd.randrange(25)}")
+                                                     for _ in range(rnd.randrange(8))))} for _ in range(2)]
+        for name, held in zip(names, builds, strict=True):
+            client.delete(name, models.Filter(), wait=True)
+            client.upsert(name, wait=True, points=[models.PointStruct(id=n, vector={}, payload={
+                "sha256": sha, "doc_id": doc, **({"access_label": label} if label else {})}) for n, (sha, label, doc) in enumerate([*held.values()] * 2)])
+        live, target = builds
+        want: dict[str, set[str]] = {}
+        for sha, label, doc in target.values():
+            twins = [live[sha]] if sha in live else [one for one in live.values() if one[2] == doc]
+            if any(not twins or any(group not in granted.get(twin[1], ()) for twin in twins) for group in granted.get(label, ())):
+                want.setdefault(label, set()).add(sha if sha in live else doc)
+        found = legacy_layout.opened(legacy_layout.Qdrant(qdrant_url, ""), *names, granted)
+        assert found == {label: len(ones) for label, ones in want.items()}
+        opening += sum(found.values())
+    for name in names:
+        client.delete_collection(name)
+    client.close()
+    assert opening > 20
