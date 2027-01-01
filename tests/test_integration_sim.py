@@ -4351,6 +4351,8 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
     that reaches Qdrant must carry their condition at every level, so a path that forgets it fails though nothing surfaces."""
     import random
     import time
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import ContextVar
     from urllib.parse import urlsplit
 
     import httpx
@@ -4358,7 +4360,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.evidence import encode_reference, parse_reference
-    from rosetta.agent.manual_access import NO_MANUALS_LINE, Access
+    from rosetta.agent.manual_access import NO_MANUALS_LINE, READABLE, Access
     from tests.helpers_openwebui import docs_pipe
     from tests.test_chat_api import _draft_of
     from tests.test_manual_access import READS, READS_NOTHING
@@ -4392,16 +4394,17 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
         "REQUEST_DEADLINE_S": "300", "GROUP_STATEMENT_KEY": _ACCESS_KEY, "SITE_TOOL_AUTHOR_GROUPS": "authors",
     }.items():
         monkeypatch.setenv(key, value)
-    to_qdrant, to_model, played, given = [], [], [], set()
+    # What one request sends to Qdrant and to the model: its thread and the agent's task for it share the context.
+    sent_for, played, given = ContextVar("sent_for", default=([], [])), [], set()
     sent_to_qdrant, sent_to_model = httpx.AsyncClient.send, httpx2.AsyncClient.send
 
     async def watched_qdrant(self, request, **how):
-        to_qdrant.append((request.method, request.url.path, request.content))
+        sent_for.get()[0].append((request.method, request.url.path, request.content))
         return await sent_to_qdrant(self, request, **how)
 
     async def watched_model(self, request, **how):
         if str(request.url).startswith(mock_url):
-            to_model.append(request.content.decode())
+            sent_for.get()[1].append(request.content.decode())
         return await sent_to_model(self, request, **how)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", watched_qdrant)
@@ -4421,8 +4424,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
             return {mark for mark, (shelf, _) in marks.items() if mark not in unlabelled and (mine is None or labels[shelf] in mine)}
 
         def ask(groups, method, target, body=None):
-            to_qdrant.clear()
-            to_model.clear()
+            sent_for.set((to_qdrant := [], to_model := []))
             content = b"" if body is None else json.dumps(body).encode()
             tag = uuid.uuid4().hex * 2
             answer = client.request(method, target, content=content, headers={
@@ -4489,15 +4491,16 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
         unlisted = ask({"g1"}, "GET", "/v1/sources")
         assert (nowhere.status_code, unlisted.status_code) == (404, 404)
         assert ask({"All"}, "GET", f"/v1/sources?cursor={listed['next_cursor']}").content == unlisted.content
-        for groups in ({"All"}, {"g1"}, {"g2"}, {"g3"}, {"g1", "g2", "g3"}, {"strangers"}):
-            open_to = readable(groups)
+
+        def everything_of(groups):
+            open_to, drawn = readable(groups), random.Random(" ".join(sorted(groups)))
             swept = ask(groups, "POST", "/v1/where-used", {"name": "COMMON.DATA.SET"}).json()
-            assert (swept["documents"], swept["chunks"]) == (len(open_to), 3 * len(open_to))
+            assert (swept["documents"], swept["chunks"]) == (len(open_to), 3 * len(open_to)) and READABLE in swept["coverage"]
             for mark in marks:
                 assert ask(groups, "GET", f"/v1/evidence/{earlier[mark]}").content == nowhere.content
                 read = ask(groups, "GET", f"/v1/evidence/{current[mark]}")
                 assert read.status_code == 200 if mark in open_to else read.content == nowhere.content
-            for mark in rnd.sample(sorted(marks), 3):
+            for mark in drawn.sample(sorted(marks), 3):
                 message = marks[mark][1]
                 hits = ask(groups, "POST", "/v1/search", {"query": message}).json()["hits"]
                 assert ({hit["doc_id"].lower() for hit in hits} >= {mark}) is (mark in open_to)
@@ -4507,6 +4510,7 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
                     turn = {"messages": [{"role": "user", "content": "The storage pool is full"}, {"role": "assistant", "content": "Yes."},
                                          {"role": "user", "content": question}]}
                     answers = [ask(groups, "POST", "/v1/answer", {"query": question}),
+                               ask(groups, "POST", "/v1/answer", {"query": question, "stream": True}),
                                ask(groups, "POST", "/v1/chat", turn),
                                ask(groups, "POST", "/v1/chat/completions", {**turn, "stream": True, mode: True})]
                     assert {answer.status_code for answer in answers} == {200}
@@ -4514,5 +4518,10 @@ def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_ur
             drafted = ask(groups, "POST", "/v1/site-draft", _draft_of("site_find", *find, {"words": "storage pool full"}, words={"kind": "text"}))
             assert drafted.status_code == 200
             assert any(mark in drafted.text for mark in marks) is bool(readable(groups, "/v1/site-draft"))
+
+        # All at once: a scope that one request leaves for another is then the wrong one.
+        everybody = ({"All"}, {"g1"}, {"g2"}, {"g3"}, {"g1", "g2", "g3"}, {"strangers"})
+        with ThreadPoolExecutor(len(everybody)) as together:
+            list(together.map(everything_of, everybody))
     assert set(played) == {(method, path.partition("{")[0]) for method, path in READS} and given
-    assert len(played) == 365
+    assert len(played) == 419

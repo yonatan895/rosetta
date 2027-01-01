@@ -40,7 +40,8 @@ every count, prompt and reranker call before the filter has seen them); **a labe
 
 Of the switched-on limit, except the first.
 
-- A new way to read the index goes through the reader: a test lists the modules that hold a client, the address of Qdrant or the scope of a job, and fails for any other.
+- A new way to read the index goes through the reader: a test lists the modules that name a client, the address of Qdrant or the scope of a job, and fails for any other Python file of the
+  product that names one. It sees names alone: an address read from the environment, a borrowed private field or a hand-made scope is for the review to find.
 - The read key of the vector store still reaches everything. The key, the volumes and the snapshots stay with operators.
 - [ADR-0007](0007-open-webui-docs-front-end.md) calls anonymous users safe "because everybody may read the manuals". The signed groups take the place of that premise.
 - The proof of groups becomes a condition of every answer: a wrong clock, a wrong key or a doubled group name stops the chat for those it hits. The log has the cause.

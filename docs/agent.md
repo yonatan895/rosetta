@@ -1972,8 +1972,8 @@ the agent's streaming `POST /v1/chat` and keeps no state of its own. The only co
   [statement](#user-groups), chats for the [buttons](#task-buttons). A failure there costs no answer.
 - It cannot import the agent. What it copies from there (headers of a citation list, progress kinds, the summary block) is held
   equal by tests.
-- It calls only the agent: one call for a question, or two when [the connection was lost](#asking-once-more). No model, no tool,
-  no proxy, no redirect, no log of requests.
+- It calls only the agent: one call for a question, and a second when [the connection was lost](#asking-once-more) or the agent
+  could not check the user's groups (`rights_unproven`). No model, no tool, no proxy, no redirect, no log of requests.
 - No user name, address or token leaves it. What does leave is in the table below.
 - It never raises into Open WebUI, which would show the exception. The agent's `message` is never shown either: the
   [error code](#2-error-contract) selects a fixed text, and an unknown code or a broken reply gives "The documentation service
@@ -2072,7 +2072,7 @@ is on only when it is exactly `true`:
 question once more by itself, after 3 seconds, under the status "The connection was lost. Asking once more." It does so only when all
 of this holds:
 
-- The connection could not be made, or it broke. An error reply, a stream that ends early and a long silence are never repeated.
+- The connection could not be made, or it broke. An error reply but that one, a stream that ends early and a long silence are never repeated.
 - No text was shown, this is the first loss, and at most half of the longest turn (`RAG_TURN_SECONDS`) has passed.
 - The lost call reported only steps that change nothing outside (`REPEATABLE_STEPS`). A new agent step that changes something needs
   a progress kind of its own, sent before the step starts, and must not join that set. `job` is such a kind. Where a chat can

@@ -171,7 +171,7 @@ def _past_the_door(source):
 
 def test_only_the_listed_modules_go_past_the_door():
     found = {kind: set() for kind in PAST_THE_DOOR}
-    for path in chain((ROOT / "src").rglob("*.py"), (ROOT / "scripts").rglob("*.py")):
+    for path in chain.from_iterable((ROOT / tree).rglob("*.py") for tree in ("src", "scripts", "charts", "deploy")):
         name = path.relative_to(ROOT).as_posix()
         for kind in _past_the_door(path.read_text(encoding="utf-8")) if not name.startswith(JOBS) else ():
             found[kind].add(name)

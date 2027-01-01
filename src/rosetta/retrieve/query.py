@@ -1996,7 +1996,8 @@ async def identifier_lookup(
                 query_filter=flt,
                 with_payload=list(payload_fields),
             )
-            hits = [_to_hit(point, point.score) for point in response.points]
+            # The raw score by words says how many passages hold the identifier, closed ones too (ADR-0037).
+            hits = [_to_hit(point, 0.0 if client.scope.limited else point.score) for point in response.points]
         if not hits:
             records, _ = await client.scroll(
                 collection, scroll_filter=flt, limit=limit,
