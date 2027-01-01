@@ -2593,7 +2593,7 @@ oc -n "$NAMESPACE" exec deploy/rag-agent -- python3 -m rosetta.tools.signed --as
 | who reads a label | change the file, validate, deploy | when the last old agent pod has ended; after a failed rollout the old file still counts |
 | a person's groups | Open WebUI, or the identity provider | from the next question, or the next [sign-in](#user-group-names); a goal at work keeps the old ones for up to 24 hours |
 | a document's label | `access-labels.conf` and an ordinary ingest | from the switch; after `"result": "outdated"` run it once more |
-| one document, at once | no quick way: take the groups of its label out of the file, which closes the whole label | as in the first line |
+| one document, at once | no quick way: take the line of its label out of the file, which closes the whole label | as in the first line |
 
 After you closed a document, a [goal](#goals) that had read it keeps the label it had. Who may open the goal and read that label still sees
 what it took from the document, for up to 30 days after the goal's last order. Only the goal's owner can delete it before, no operator: ask
