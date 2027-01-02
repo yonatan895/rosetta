@@ -98,12 +98,12 @@ def run(reads, report):
 
 - **The code runs again from its beginning after each round of reads,** with the reads made so far. So it must do the same each time: no random numbers;
   the time is `reads.now`, a `datetime` with its zone, UTC (times of z/OS are local). A time without a zone cannot be subtracted from it.
-- **At most <<reads_max>> reads in one question,** and the chat's model may call tools at most twice in it. Ask for reads that do not need each other in one round; the answers come in the same order:
-  `a, b = reads.several([("dataset_read", {"dataset": one}), ("dataset_read", {"dataset": two})])`.
+- **At most <<reads_max>> reads in one question,** and the chat's model may call tools at most twice in it. Ask for reads that do not need each other in one round; the answers come in the same order. One member on two systems,
+  `one` and `two` of the kind `system`: `a, b = reads.several([("dataset_read", {"dataset": member, "system": one}), ("dataset_read", {"dataset": member, "system": two})])`.
   When there is more to read than that, read what fits and say in the text what was not read.
 - **A run has <<cpu>> s of the processor, 10 s in all and <<memory>> MB.** Over 1 s it is a slow tool and waits longer. Go through the rows once.
-- **Guessed names.** A name that the user gave, or that a read returned, may be read. A name that the code puts together is a guess: z/OS counts wrong ones, and
-  soon refuses the tool. Find names with `dataset_list`, `member_list` or `uss_list`.
+- **Guessed names.** A name that the user gave, or that a read returned, may be read. A name that the code puts together is a guess. After two refused names of a user,
+  guessed or not, or six of all users, guesses are `refused` unsent for up to 15 minutes (as shipped). Find names with `member_list`, `uss_list` or `dataset_list`; a `dataset_list` without a row counts as refused too.
 - **Numbers:** `decimal.Decimal`, never `float`. Look at a real line first: `1,234.56`, `1,234.56-` and `1,234.56CR` are amounts, headings and
   page totals are not. Count the lines that look like a row and cannot be read, and say how many.
 - **The text:** first the answer with its unit, then what it is about, then what is missing. Short: the chat's model reads it. No advice, no headings.
@@ -120,7 +120,7 @@ This is where tools go wrong. **Each read** has beside its fields:
   Once your code has asked `ok` of a failed read, it goes on instead, with empty `rows` and `last` None; so it does with an empty part once it has asked `whole`.
   Then your code has to write the sentence, in **each** branch.
 - **One of several reads:** ask `if not one.ok:` first, and write a line for it: its name, "not read" and `one.why`. Never leave it out silently, and never
-  count it as zero, as "no difference" or as "not found".
+  count it as zero, as "no difference" or as "not found". Ask `whole` before `rows` or `lines` too: else an empty part of one cut read ends the call, and the others are lost.
 - **Always ask `whole`** before you say a total, a count, "last", "none" or "no difference". If it is `False`, say so **in the same sentence**: "At least
   120 rows, total 4,510.00, in lines 1 to 900. The rest was not read." With `last` or `next` go on first, as in the example.
 - **Two reads compared, one of them cut:** what the cut one lacks is **no difference**, not "added" and not "missing": nobody has looked. Leave it out, and say how much was compared.
@@ -132,7 +132,7 @@ This is where tools go wrong. **Each read** has beside its fields:
 
 ## 5. The reads
 
-`?`: may be left out. Every read is called by name: `reads.dataset_read(dataset="A.B.C")`. "or None": the value may be missing, so test it before you compare. The first six take any name of 1 to 64 characters: for one that cannot be, such as `A..B`, `ok` is `False` and `why` is `refused`. In the others a wrong form is an error of your code.
+`?`: may be left out. Every read is called by name: `reads.dataset_read(dataset="A.B.C")`. "or None": the value may be missing, so test it before you compare. The first six take any name of 1 to 64 characters: for one that cannot be, such as `A..B`, `ok` is `False` and `why` is `refused`. In the others a wrong form is an error of your code. `system`: one that the question names; where it names none and Rosetta chose one, such as the site's default, any that the user may read. Left out, it is the one named or chosen. `refused` is any other, none where the question names several, and any at a site that has not listed its systems for Rosetta.
 
 <<dataset_read>>
   For something small, such as a member. Of a long data set only the beginning, not whole.
