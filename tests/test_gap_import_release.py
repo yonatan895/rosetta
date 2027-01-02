@@ -42,7 +42,7 @@ SCRIPT = "scripts/gap/import_release.sh"
 SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/env_file.py", "scripts/airgap/release_facts.py",
            "scripts/airgap/collection-policy.env")
 TOOLS = ("git", "openssl", "sha256sum", "tar", "awk", "sed", "sh")
-PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in TOOLS),
+PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in (*TOOLS, "python3")),
                                       "/usr/bin", "/bin"]))
 RUN_DATE = "1800000000 +0000"
 TITLE = "# Gap patches\n\nFree text before the first section stays.\n"

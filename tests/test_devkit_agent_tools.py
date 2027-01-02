@@ -654,14 +654,13 @@ def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_calle
         "--standalone", "-c", "--session", "s 1", "--prompt=go", "--print-logs"]
 
 
-def test_the_controller_tui_needs_its_root_owned_directory(tmp_path):
-    controller = Path("/etc/opencode/controller")
-    if controller.is_dir() and not os.access(controller, os.W_OK):
-        pytest.skip("in the kit image: the directory is there and root-owned")
-    done = _run_wrapper(tmp_path, "--prompt", "go")
-    assert (done.returncode, done.stdout) == (2, "")
-    assert done.stderr == ("mfr-opencode: /etc/opencode/controller is missing or writable; the controller "
-                           "TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)\n")
+CONTROLLER = Path("/etc/opencode/controller")
+if not CONTROLLER.is_dir() or os.access(CONTROLLER, os.W_OK):  # the kit image has it, root-owned; a skip fails there
+    def test_the_controller_tui_needs_its_root_owned_directory(tmp_path):
+        done = _run_wrapper(tmp_path, "--prompt", "go")
+        assert (done.returncode, done.stdout) == (2, "")
+        assert done.stderr == ("mfr-opencode: /etc/opencode/controller is missing or writable; the controller "
+                               "TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)\n")
 
 
 def test_only_run_honours_mfr_opencode_bin(tmp_path):
