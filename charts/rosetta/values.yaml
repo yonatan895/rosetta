@@ -219,6 +219,8 @@ openwebui:
   retentionDays: 30
   # enabled unset follows feedback.enabled; an explicit false keeps ratings off.
   ratings: {}
+  # References of an answer by document, each number a link (docs/agent.md#references-by-source).
+  referencesBySource: false
   storageSize: 10Gi
   # Default user permissions (ADR-0007 S2); off unless the maintainer decides.
   chats:

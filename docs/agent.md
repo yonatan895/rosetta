@@ -2005,6 +2005,11 @@ the agent's streaming `POST /v1/chat` and keeps no state of its own. The only co
 - *Sources.* One for each citation in the checked list, with the excerpts that the prompt really held. An excerpt that was
   supplied and not cited is no source. The label is `source-matched` or `inferred, not grounding`. Nothing becomes a link: a name
   that looks like an address gets `Citation: ` in front.
+- <a id="references-by-source"></a>*References by source* (`OPENWEBUI_REFERENCES_ENABLED`, off). `[#37]` becomes a small number, in
+  order of first appearance. When the answer has ended, a click on it opens that excerpt. One section, **References**, replaces the lists of
+  citations and numbers: pages by document, then live reads. "number only" marks a page that the model numbered but did not
+  cite; it is no citation. An index such as `TBL[1]` is no link. From a hidden last line the Pipe restores the agent's text for the next
+  request. `/v1/answer` does not change.
 - *The chart* of each [call map](#call-charts) stands folded below the sources: how to read it and what is missing, then the picture, which the browser draws without internet. The next request does not carry it.
 - *The complete text* of a [program that the user asked to see](#complete-text) stands folded below the sources, one block each: the head
   first, then the text in a code block that nothing in it can close. It is removed before the chat is sent again.
@@ -2054,7 +2059,7 @@ operator still turns them off or points `TASK_MODEL_EXTERNAL` at another model.
 is on only when it is exactly `true`:
 `RAG_LEVELS`, `RAG_MENU`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_WINDOW`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
 `RAG_ANSWER_REFERENCE`, `RAG_ZOS_SYSTEMS`, `RAG_ZOS_JOBS`, `RAG_GOALS`, `RAG_TOOL_RESEARCH`, `RAG_ZOS_AUDIT_TAG`, `RAG_GROUP_STATEMENT_KEY`,
-`RAG_AGENT_TLS_URL`. Keys and secrets come from Secrets and never from a valve, which Open WebUI's database would store.
+`RAG_AGENT_TLS_URL`. `RAG_REFERENCES_BY_SOURCE` is the Pipe's alone. Keys and secrets come from Secrets and never from a valve, which Open WebUI's database would store.
 
 **Valves**, set by an admin in Open WebUI:
 

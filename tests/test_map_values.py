@@ -34,7 +34,7 @@ OPENWEBUI_KEYS = [
     "OPENWEBUI_OIDC_ADMIN_ROLES", "OPENWEBUI_IDP_EGRESS_CIDRS", "OPENWEBUI_IDP_EGRESS_PORT",
     "ROUTE_DESTINATION_CA_FILE", "IMAGE_DIGEST_OPENWEBUI", "IMAGE_DIGEST_OPENWEBUI_PROXY",
     "OPENWEBUI_IDP_CA_FILE", "OPENWEBUI_OIDC_SCOPES", "OPENWEBUI_OIDC_EMAIL_CLAIM",
-    "OPENWEBUI_OIDC_USERNAME_CLAIM", "OPENWEBUI_RATINGS_ENABLED",
+    "OPENWEBUI_OIDC_USERNAME_CLAIM", "OPENWEBUI_RATINGS_ENABLED", "OPENWEBUI_REFERENCES_ENABLED",
 ]
 TEAM_TOOLS_KEYS = [
     "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS", "SPLUNK_GATEWAY_ENABLED", "SPLUNK_GATEWAY_SECRET", "SPLUNK_GATEWAY_CONFIG_FILE", "SPLUNK_GATEWAY_CA_FILE",
@@ -1520,7 +1520,7 @@ def test_openwebui_selection_round_trips_with_the_decided_defaults(monkeypatch, 
     # groups/roles are the Open WebUI claim names; 443 is the IdP port.
     assert values["openwebui"] == {
         "enabled": True, "secretName": "owui-secrets", "host": "docs.apps.example.internal",
-        "retentionDays": 30, "storageSize": "10Gi",
+        "retentionDays": 30, "storageSize": "10Gi", "referencesBySource": False,
         "oidc": {"providerUrl": OWUI_ON["OPENWEBUI_OIDC_PROVIDER_URL"], "clientId": "docs-frontend",
                  "groupClaim": "groups", "rolesClaim": "roles", "allowedRoles": "staff",
                  "adminRoles": "docs-admins", "scopes": "openid email profile groups offline_access",
@@ -1570,6 +1570,14 @@ def test_openwebui_ratings_refusals_write_no_values(monkeypatch, mapper_env, tmp
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
     assert message in r.stderr
+
+
+@pytest.mark.parametrize(("raw", "want"), [("", False), ("true", True), ("no", False)])
+def test_openwebui_references_by_source_are_one_chart_value(monkeypatch, mapper_env, tmp_path, raw, want):
+    _owui_env(monkeypatch, tmp_path, OPENWEBUI_REFERENCES_ENABLED=raw)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert load_values(out)["openwebui"].get("referencesBySource") is want
 
 
 def test_openwebui_allow_list_proxy_image_is_rendered_with_its_verified_digest(monkeypatch, mapper_env, tmp_path):

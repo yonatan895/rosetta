@@ -261,6 +261,11 @@ spec:
             - name: RAG_ANSWER_REFERENCE
               value: "true"
             {{- end }}
+            {{- if .Values.openwebui.referencesBySource }}
+            # References by source (docs/agent.md#references-by-source): the docs Pipe's alone.
+            - name: RAG_REFERENCES_BY_SOURCE
+              value: "true"
+            {{- end }}
             {{- if include "rosetta.zosReadEnabled" . }}
             # z/OS reads (ADR-0012 D3(d)): the Pipe adds a keyed, non-authorizing audit
             # tag of the user id to every agent call; the key only by Secret reference.

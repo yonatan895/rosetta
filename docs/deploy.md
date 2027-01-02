@@ -3742,6 +3742,7 @@ An upgrade can bring other defaults. These lines keep the answers of early relea
 | `ANSWER_CODING_MODE_ENABLED` | `true` | Requests for JCL, REXX, HLASM or C count as complex and get instructions of their own | `false` when plain answers serve you better; code blocks keep their language mark |
 | `ANSWER_SPL_MODE_ENABLED` | `false` | `true`: the same for Splunk searches, before coding mode when both fit | `true` when users ask for searches |
 | `OPENWEBUI_RATINGS_ENABLED` | as `FEEDBACK_ENABLED` | Rating buttons under an answer | `false` hides them; `true` without the feedback service is refused |
+| `OPENWEBUI_REFERENCES_ENABLED` | `false` | `true`: numbers in a chat answer open their excerpt, and [one section](agent.md#references-by-source) lists the references by document | No model call. Open WebUI restarts. Copied answers end with one technical line. With `ANSWER_EXCERPT_NUMBERS_ENABLED` most statements get a number |
 
 <a id="default-change-earlier-messages"></a>
 **Earlier messages: `CHAT_MAX_PRIOR_TURN_CHARS`** (60000, 200 to 200000). An earlier message is sent whole up to this

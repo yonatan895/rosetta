@@ -1869,7 +1869,7 @@ def test_open_webui_pin_and_install_header():
         "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GOALS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
-        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "WINDOW_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
+        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "WINDOW_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV", "BY_SOURCE_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -2037,6 +2037,188 @@ def test_history_drops_the_trailing_reference_line_from_answers_only():
     assert request is not None
     assert [t["content"] for t in request["messages"]] == [
         "First question", "First answer.", "Mid" + REFERENCE + "\n\nmore text", quoted]
+
+# --- References by source (docs/agent.md#references-by-source) ---------------
+
+
+CITE_A2 = "SA22-0000-00 Synthetic Reference, Chapter 3 > TBL[1], p. 2-1"
+BY_SOURCE = [
+    _excerpt(1, CITE_A, EXCERPT_A, "SA22-0000-00"), _excerpt(2, CITE_B, EXCERPT_B, "SA22-0001-00"),
+    _excerpt(3, CITE_A, "The same page, another passage.", "SA22-0000-00"),
+    _excerpt(4, CITE_A2, "A table.", "SA22-0000-00"),
+]
+SUPPLIED_CITES = {e["index"]: e["citation"] for e in BY_SOURCE}
+OPENED = {e["index"]: [f"**{e['citation']}**\n\n{e['text']}"] for e in BY_SOURCE}  # what a click on its number opens
+
+
+@pytest.fixture
+def by_source(monkeypatch) -> None:
+    monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", "true")
+
+
+def _by_source_frames(text: str, citations: list[str], *, asked: bool = False, size: int = 0, **meta: Any) -> list[str]:
+    """What the agent streams for a model's text, with its own reader of the numbers; asked: with
+    ANSWER_EXCERPT_NUMBERS_ENABLED. size: characters in each delta, 0 for one delta."""
+    from rosetta.agent import excerpt_numbers
+
+    reader = (excerpt_numbers.ExcerptNumbers if asked else excerpt_numbers.PlainNumbers)(SUPPLIED_CITES)
+    shown = reader.feed(text) + reader.close()
+    deltas = [shown[at:at + size] for at in range(0, len(shown), size)] if size else [shown]
+    deltas += [excerpt_numbers.numbers_text(reader.lines())] if asked and reader.lines() else []
+    deltas += ["\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations)] if citations else []
+    return _frames(*deltas, meta=_final_meta(citations=citations, supplied_evidence=BY_SOURCE, **meta))
+
+
+def _links(content: str, events: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
+    """The links Open WebUI v0.13.4 draws in an answer, as (number, texts that a click opens): its marker
+    rule outside code (utils/marked/citation-extension.ts), and the n-th distinct id of the sources
+    (Citations.svelte). A marker of several numbers needs a second click: none may be there."""
+    opened: dict[str, list[str]] = {}
+    for source in _sources(events):
+        for text, meta in zip(source["document"], source["metadata"], strict=True):
+            opened.setdefault(meta["source"], []).append(text)
+    entries = list(opened.values())
+    prose = re.sub(r"(?m)^(`{3}).*?^\1$|`[^`\n]*`|^\[rosetta-references\]: .*$", "", content, flags=re.DOTALL)
+    found = re.findall(r"(?<!\\)(?:\[\d+(?:#[^,\]\s]+)?(?:,\s*\d+(?:#[^,\]\s]+)?)*\])+", prose)
+    assert all(re.fullmatch(r"\[\d+\]", marker) for marker in found), found
+    return [(marker[1:-1], entries[int(marker[1:-1]) - 1]) for marker in found]
+
+
+def _next_prompt(content: str) -> str:
+    request = docs_pipe.build_request(_messages(("user", "q"), ("assistant", content), ("user", "next")), None)
+    assert request is not None
+    return request["messages"][1]["content"]
+
+
+@pytest.mark.parametrize("size", [0, 1, 7])
+def test_references_are_numbered_by_appearance_and_listed_once_by_document(by_source, size):
+    text = ("Set it [4]. Reissue the command [2][1].\n\n- Again [4], and the entry TBL[1].\n\n"
+            "```\nX = [3] TBL[2]\n```\n")
+    content, events = run_pipe(FakeAgent(_by_source_frames(text, [CITE_A2, CITE_A], size=size)))
+    assert content.partition("\n\n[rosetta-references]: ")[0] == (
+        "Set it [1]. Reissue the command [2] [3].\n\n- Again [1], and the entry TBL\\[1].\n\n"
+        "```\nX = [3] TBL[2]\n```\n\n### References\n\n"
+        "**SA22-0000-00 Synthetic Reference**\n- [1] Chapter 3 > TBL\\[1], p. 2-1\n- [3] Chapter 2 > IEA500I, p. 1-6\n\n"
+        "**SA22-0001-00 Other Reference**\n- [2] Chapter 9 > Recovery, p. 9-2 · number only\n\n"
+        "“number only”: the text has the number, but the model did not list this page as a source.")
+    table, other, first = OPENED[4], OPENED[2], OPENED[1]
+    assert _links(content, events) == [("1", table), ("2", other), ("3", first), ("1", table),
+                                       ("1", table), ("3", first), ("2", other)]
+    # The passage of a cited page that has no number is still in the panel, after the numbered ones.
+    assert [(s["source"]["name"], s["document"]) for s in _sources(events)] == [
+        ("1", table), ("2", other), ("3", first), (CITE_A, ["The same page, another passage."])]
+    assert [m["name"] for s in _sources(events) for m in s["metadata"]] == ["1", "2", "3", CITE_A]
+    labels = [s["metadata"][0]["label"] for s in _sources(events)]
+    assert labels == ["source-matched", "number only, not listed by the model", "source-matched", "source-matched"]
+    assert _final_status(events) == "Source-matched · 2 citations"
+
+
+def test_a_page_cited_without_a_number_and_live_reads_stand_in_the_one_section(by_source):
+    observations = [
+        {"source": "zos", "tool": "dataset_read", "target": "SYS1.PARMLIB(IEASYS00)", "outcome": "truncated",
+         "acquired_at": "2027-01-02T08:00:00Z"},
+        {"source": "zos", "tool": "dataset_read", "target": "SYS1.PARMLIB(IEASYS00)", "outcome": "complete",
+         "acquired_at": "2027-01-02T08:01:00Z"},
+        {"source": "zos", "tool": "dataset_read", "target": "SYS1.LONG", "outcome": "truncated", "acquired_at": "2027-01-02T08:02:00Z"},
+        {"source": "zos", "tool": "dataset_read", "target": "SYS1.GONE", "outcome": "not_found", "acquired_at": None},
+        {"source": "gitlab", "tool": "gitlab_file_read", "target": None, "outcome": "complete", "acquired_at": None}]
+    content, events = run_pipe(FakeAgent(_by_source_frames("Reissue it.", [CITE_B, CITE_A], observations=observations)))
+    assert content.partition("\n\n[rosetta-references]: ")[0] == (
+        "Reissue it.\n\n### References\n\n**SA22-0001-00 Other Reference**\n- Chapter 9 > Recovery, p. 9-2\n\n"
+        "**SA22-0000-00 Synthetic Reference**\n- Chapter 2 > IEA500I, p. 1-6\n\n"
+        "**z/OS, read live**\n- `SYS1.PARMLIB(IEASYS00)`, 2027-01-02T08:01:00Z\n- `SYS1.LONG`, 2027-01-02T08:02:00Z, in part\n\n"
+        "**GitLab, read live**\n- `gitlab_file_read`")
+    assert [s["source"]["name"] for s in _sources(events)] == [CITE_B, CITE_A]
+    assert _next_prompt(content) == f"Reissue it.\n\n**Citations:**\n- {CITE_B}\n- {CITE_A}"
+
+
+def test_a_number_without_an_excerpt_never_opens_another_source(by_source):
+    """The agent leaves an unknown number as the model wrote it, does not look at a deeper list line, and
+    does not touch a [#n] that the model wrote itself."""
+    content, events = run_pipe(FakeAgent(_by_source_frames(
+        "One [9], two [2, 9], \\[1], x=[1].\n\n- a\n    - deep [2] and [8]\n\nOwn [#7]. Last [1].", [CITE_A])))
+    body = content.partition("\n\n### References")[0]
+    assert body == ("One [9: not a supplied excerpt], two [2, 9: not all supplied excerpts], \\[1], x=\\[1].\n\n"
+                    "- a\n    - deep [1] and [2]\n\nOwn [3]. Last [4].")
+    none = ["The model was given no excerpt with this number."]
+    assert _links(body, events) == [("1", OPENED[2]), ("2", none), ("3", none), ("4", OPENED[1])]
+    assert "\n\n**No excerpt**\n- [2] the model wrote 8, a number that no excerpt had\n- [3] the model wrote 7," in content
+
+
+_TEXT_PARTS = ("word ", "[1]", "[2]", "[3, 4]", "[1][4]", "[9]", "[2, 9]", "TBL[1]", "\n", "\n\n", "- ", "    ", "`", "```", "= ",
+               "(", ") ", "\\", "[#2]", "[", "1", "]", "~~~", "> ", ".", "[2024]", "[x]", "\t", "1. ", "[1,2]", "é ", "[1#a]", "[")
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_the_next_prompt_is_the_one_without_the_switch(monkeypatch, asked):
+    """The agent gets every earlier answer to the last byte as it does with the switch off: no small number,
+    no section. Generated texts of markers, code and list signs, in deltas of several sizes."""
+    import random
+
+    dice = random.Random(20270102)
+    shown = 0
+    for round_ in range(400):
+        text = "Start " + "".join(dice.choice(_TEXT_PARTS) for _ in range(dice.randrange(1, 40)))
+        cites = dice.sample(sorted(set(SUPPLIED_CITES.values())), dice.randrange(0, 4))
+        frames = _by_source_frames(text, cites, asked=asked, size=dice.choice((0, 1, 5)))
+        prompts = []
+        for switch in ("false", "true"):
+            monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", switch)
+            content, _ = run_pipe(FakeAgent(frames))
+            prompts.append(_next_prompt(content))
+        shown += content.count("### References")
+        assert prompts[1] == prompts[0], (round_, text)
+    assert shown > 200
+    monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", "false")
+    assert _next_prompt(content) == prompts[0], "a chat of the time with the switch on reads the same when it is off"
+
+
+def test_the_place_that_makes_a_reference_is_the_agents():
+    """Which bare marker of a text is a reference: the Pipe's reader and the agent's `References` agree, but on a line
+    indented by four or more, where the agent does not look."""
+    import random
+
+    from rosetta.agent.excerpt_numbers import References
+
+    dice = random.Random(7)
+    seen = 0
+    for _ in range(2000):
+        text = "".join(dice.choice(_TEXT_PARTS) for _ in range(dice.randrange(1, 40))).replace("#", "")
+        agent: list[str] = []
+        References(lambda marker, to=agent: to.append(marker) or marker).whole(text)
+        pipe: list[str] = []
+        docs_pipe._Markers(lambda marker, kind, _adjacent, to=pipe: (to.append(marker) if kind == "!" else None) or marker).feed(
+            text, end=True)
+        assert pipe == agent, text
+        seen += len(agent)
+    assert seen > 1000
+
+
+def test_an_answer_that_was_stopped_or_edited_sends_no_small_number(by_source):
+    content, _events = run_pipe(FakeAgent(_by_source_frames("Set it [4] now [2]. See TBL[1].", [CITE_A])))
+    stopped = content.partition("\n\n### References")[0]
+    assert _next_prompt(stopped) == "Set it now. See TBL[1]."
+    assert _next_prompt(content.replace("Set", "I set")) == f"I set it now. See TBL[1].\n\n**Citations:**\n- {CITE_A}"
+    for earlier in ("Before the switch [#37] and [9].", "Code `X [1]` and TBL[1]."):
+        assert _next_prompt(earlier) == earlier
+
+
+def test_a_failed_answers_numbers_lead_to_the_passages_it_had(by_source):
+    error = json.loads(format_openai_error("model_timeout", UPSTREAM_TEXT).removeprefix("data: "))
+    error["supplied_evidence"] = BY_SOURCE
+    frames = [*_by_source_frames("Set it [4]. Then [2].", [])[:1], f"data: {json.dumps(error)}\n\n", format_openai_done()]
+    content, events = run_pipe(FakeAgent(frames))
+    assert content.startswith("Set it [1]. Then [2].\n\n" + ERROR_CASES[3][2])
+    assert _links(content, events)[:2] == [("1", OPENED[4]), ("2", OPENED[2])]
+    assert {m["label"] for s in _sources(events) for m in s["metadata"]} == {"found by the search, no answer completed"}
+    assert _next_prompt(content).startswith("Set it [#4]. Then [#2].\n\n") and "rosetta-references" not in _next_prompt(content)
+
+
+def test_the_section_stands_before_the_reference_line(by_source, references_on):
+    frames = [f.replace("chatcmpl-x", f"chatcmpl-{RID}") for f in _by_source_frames("Set it [4].", [CITE_A2])]
+    content, _events = run_pipe(FakeAgent(frames))
+    assert content.endswith(REFERENCE) and content.index("### References") < content.index("[rosetta-references]: ")
+    assert _next_prompt(content) == f"Set it [#4].\n\n**Citations:**\n- {CITE_A2}"
 
 
 # --- Real agent round trip ---------------------------------------------------
