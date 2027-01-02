@@ -5166,3 +5166,10 @@ Nothing is removed from the extension surface.
 - `sh scripts/airgap/retire_legacy.sh` has the new option `--documents-open-ok`.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 The review page no longer says of a good tool that its program fails
+
+- Where half of a read is held back, `site_tools.py check` counts only the reads that a call then makes. A right tool with many reads seemed to fail.
+- After the upgrade run `check` again for a tool whose `review.md` is still open: its text can differ.
+
+Nothing is removed from the extension surface.

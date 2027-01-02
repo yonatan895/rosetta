@@ -324,7 +324,7 @@ def when_half_is_held_back(tool_py: bytes, found: Mapping[str, Any]) -> Halves:
 
 
 def _with_half(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], key: str, half: int, following: int, until: float) -> str:
-    """The text of a case when of one read only the first `half` comes."""
+    """The text of a case when of one read only the first `half` comes. Played from the first run on: a call counts only the reads that are then asked for."""
     its = contract.READS[json.loads(key)[0]]
     answer = {**case["reads"][key], "whole": False}
     answer[its.content] = answer[its.content][:half]
@@ -334,10 +334,11 @@ def _with_half(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any],
         answer["next"] = following
     if "gap" in its.others:
         answer["gap"] = half
-    made = {**case["reads"], key: answer}
+    comes, none = {**case["reads"], key: answer}, {"ok": False, "why": "limit", "whole": False}
+    made: dict[str, Any] = {}
     try:
         while "reads" in (outcome := _again(lambda: run(tool_py, tool, case["arguments"], made, case["now"], min(max(0.1, until - time.monotonic()), SECONDS["run"])))):
-            made.update({contract.key_of(*asked): {"ok": False, "why": "limit", "whole": False} for asked in outcome["reads"]})
+            made.update({asked: comes.get(asked, none) for asked in [contract.key_of(*one) for one in outcome["reads"]]})
     except Stopped as stopped:
         if stopped.code == "outside":
             raise
