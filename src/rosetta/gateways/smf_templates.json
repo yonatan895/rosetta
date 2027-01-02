@@ -29,8 +29,12 @@
           "about": "The field that holds the system identifier (SMF30SID); no pattern: a site field name. The rows then show on which system each step ended. Unset: the searches and their rows are as without it."
         },
         "job_end_value": {
-          "about": "The value the subtype field has on a job-end record (SMF writes 5). It turns on the searches over whole jobs (job-runs, failed-jobs). Unset: they are not offered.",
-          "pattern": "[A-Za-z0-9_.:-]{1,64}"
+          "about": "The value the subtype field has on a job-end record (SMF writes 5). It turns on the searches over whole jobs (job-runs, failed-jobs), and is refused without the name in needs. Unset: they are not offered.",
+          "pattern": "[A-Za-z0-9_.:-]{1,64}",
+          "needs": {
+            "name": "job_number",
+            "why": "without it the runs of one job cannot be told apart"
+          }
         },
         "started": {
           "about": "The field of a job-end record that says when the job started (from SMF30SIT and SMF30STD); no pattern: a site field name. Shown as it stands. Unset: the searches over whole jobs say that no start is known."
@@ -128,22 +132,24 @@
       "mfr_name",
       "mfr_dsn",
       "mfr_use",
-      "mfr_end",
-      "mfr_t",
       "mfr_ab",
-      "mfr_run",
-      "mfr_at",
-      "mfr_from",
-      "mfr_ends",
-      "mfr_top",
       "mfr_all",
+      "mfr_at",
       "mfr_bad",
-      "mfr_day",
-      "mfr_said",
       "mfr_badday",
       "mfr_badon",
+      "mfr_day",
+      "mfr_days",
+      "mfr_end",
+      "mfr_ends",
+      "mfr_from",
+      "mfr_hit",
+      "mfr_on",
+      "mfr_open",
       "mfr_runs",
-      "mfr_days"
+      "mfr_said",
+      "mfr_t",
+      "mfr_top"
     ],
     "own_names": {
       "job": "job",
@@ -303,8 +309,8 @@
       "terms": {
         "smf30": "sourcetype=\"<<smf30.sourcetype>>\" (<<smf30.subtype>>=\"<<smf30.job_end_value>>\" OR <<smf30.subtype>>=\"<<smf30.subtype_value>>\") <<smf30.job>>=\"{job}\""
       },
-      "pipeline": "| eval mfr_end=if(lower(tostring(<<e:smf30.subtype>>))=lower(\"<<smf30.job_end_value>>\"), 1, 0), mfr_job=<<e:smf30.job>>, mfr_t=if(isnull(<<e:smf30.completion>>), null(), trim(tostring(<<e:smf30.completion>>))), mfr_ab=if(isnull(<<e:smf30.abend>>), null(), trim(tostring(<<e:smf30.abend>>)))<<?smf30.system>>, mfr_sys=if(isnull(<<e:smf30.system>>) OR trim(tostring(<<e:smf30.system>>))=\"\", \"unknown\", <<e:smf30.system>>)<<?>><<?smf30.job_number>>, mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>)<<?>> | eval mfr_cc=tonumber(mfr_t), mfr_ab=case(NOT match(mfr_ab, \"^0*$\"), mfr_ab, mfr_t!=\"\" AND isnull(mfr_cc), mfr_t) | eval mfr_end=if(isnull(mfr_cc) AND isnull(mfr_ab), 0, mfr_end) | where mfr_end=1 OR mfr_cc>0 OR NOT isnull(mfr_ab) | sort 0 + num(_time), + num(mfr_end) | streamstats sum(mfr_end) AS mfr_run BY mfr_job<<?smf30.system>>, mfr_sys<<?>><<?smf30.job_number>>, mfr_jnum<<?>> | eval mfr_run=mfr_run-mfr_end, mfr_at=if(mfr_end=1, _time, null())<<?smf30.started>>, mfr_from=if(mfr_end=1, <<e:smf30.started>>, null())<<?>> | stats sum(mfr_end) AS mfr_ends, max(mfr_at) AS mfr_at, max(mfr_cc) AS mfr_top, first(mfr_ab) AS mfr_ab<<?smf30.started>>, first(mfr_from) AS mfr_from<<?>> BY mfr_job<<?smf30.system>>, mfr_sys<<?>><<?smf30.job_number>>, mfr_jnum<<?>>, mfr_run | where mfr_ends=1 | eventstats count AS mfr_all | sort 0 - num(mfr_at) | eval ended=strftime(mfr_at, \"%Y-%m-%dT%H:%M:%S%z\"), completion_code=if(isnull(mfr_ab), mfr_top, \"\"), abend_code=if(isnull(mfr_ab), \"\", mfr_ab)<<?smf30.started>>, mfr_from=if(isnull(mfr_from), \"unknown\", mfr_from)<<?>> | rename mfr_job AS job, mfr_all AS rows_in_all<<?smf30.started>>, mfr_from AS started<<?>><<?smf30.system>>, mfr_sys AS system<<?>><<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, <<?smf30.started>>started, <<?>>job, <<?smf30.system>>system, <<?>><<?smf30.job_number>>job_number, <<?>>completion_code, abend_code, rows_in_all",
-      "reading": "How to read the rows: one row is one run, the last first. completion_code is the highest code of its steps; after an abend in any step, abend_code shows the first abend and completion_code is empty. Not seen: a run that a JCL or allocation error stopped can show code 0 or have no row, and a run that began before the window can lack the code of an earlier step."
+      "pipeline": "| eval mfr_end=if(lower(tostring(<<e:smf30.subtype>>))=lower(\"<<smf30.job_end_value>>\"), 1, 0), mfr_job=<<e:smf30.job>>, mfr_t=if(isnull(<<e:smf30.completion>>), null(), trim(tostring(<<e:smf30.completion>>))), mfr_ab=if(isnull(<<e:smf30.abend>>), null(), trim(tostring(<<e:smf30.abend>>)))<<?smf30.system>>, mfr_sys=if(isnull(<<e:smf30.system>>) OR trim(tostring(<<e:smf30.system>>))=\"\", \"unknown\", <<e:smf30.system>>)<<?>>, mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) | eval mfr_cc=tonumber(mfr_t), mfr_ab=case(NOT match(mfr_ab, \"^0*$\"), mfr_ab, mfr_t!=\"\" AND isnull(mfr_cc), mfr_t) | eval mfr_end=if(isnull(mfr_cc) AND isnull(mfr_ab), 0, mfr_end) | eval mfr_at=if(mfr_end=1, _time, null())<<?smf30.started>>, mfr_from=if(mfr_end=1, <<e:smf30.started>>, null())<<?>> | eval mfr_on=strftime(mfr_at, \"%Y-%m-%dT%H:%M:%S%z\") | stats sum(mfr_end) AS mfr_ends, max(mfr_at) AS mfr_at, max(mfr_cc) AS mfr_top, earliest(mfr_ab) AS mfr_ab, values(mfr_on) AS mfr_on<<?smf30.started>>, values(mfr_from) AS mfr_from<<?>> BY mfr_job<<?smf30.system>>, mfr_sys<<?>>, mfr_jnum | where mfr_ends>0 | eventstats count AS mfr_all | sort 0 - num(mfr_at) | eval ended=mvjoin(mvindex(mfr_on, max(0, mvcount(mfr_on)-10), mvcount(mfr_on)-1), \", \"), completion_code=if(isnull(mfr_ab), mfr_top, \"\"), abend_code=if(isnull(mfr_ab), \"\", mfr_ab)<<?smf30.started>>, mfr_from=if(isnull(mfr_from), \"unknown\", mvjoin(mvindex(mfr_from, max(0, mvcount(mfr_from)-10), mvcount(mfr_from)-1), \", \"))<<?>> | rename mfr_job AS job, mfr_jnum AS job_number, mfr_ends AS job_ends, mfr_all AS rows_in_all<<?smf30.started>>, mfr_from AS started<<?>><<?smf30.system>>, mfr_sys AS system<<?>> | table ended, <<?smf30.started>>started, <<?>>job, <<?smf30.system>>system, <<?>>job_number, job_ends, completion_code, abend_code, rows_in_all",
+      "reading": "How to read the rows: one row is one run, the last first. completion_code is the highest code of its steps; after an abend in any step, abend_code shows the first abend and completion_code is empty. job_ends above 1: so many runs ended under this job number, at the times in ended, and it is not known which of them had the code or the abend: say so, and call none of them good unless the code is 0. Not seen: a run without a job-end record; a run that a JCL or allocation error stopped can show code 0 or have no row, and a run that began before the window can lack the code of an earlier step."
     },
     {
       "name": "failed-jobs",
@@ -341,8 +347,8 @@
       "terms": {
         "smf30": "sourcetype=\"<<smf30.sourcetype>>\" (<<smf30.subtype>>=\"<<smf30.job_end_value>>\" OR <<smf30.subtype>>=\"<<smf30.subtype_value>>\")"
       },
-      "pipeline": "| eval mfr_end=if(lower(tostring(<<e:smf30.subtype>>))=lower(\"<<smf30.job_end_value>>\"), 1, 0), mfr_job=<<e:smf30.job>>, mfr_t=if(isnull(<<e:smf30.completion>>), null(), trim(tostring(<<e:smf30.completion>>))), mfr_ab=if(isnull(<<e:smf30.abend>>), null(), trim(tostring(<<e:smf30.abend>>)))<<?smf30.system>>, mfr_sys=if(isnull(<<e:smf30.system>>) OR trim(tostring(<<e:smf30.system>>))=\"\", \"unknown\", <<e:smf30.system>>)<<?>><<?smf30.job_number>>, mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>)<<?>> | eval mfr_cc=tonumber(mfr_t), mfr_ab=case(NOT match(mfr_ab, \"^0*$\"), mfr_ab, mfr_t!=\"\" AND isnull(mfr_cc), mfr_t) | eval mfr_end=if(isnull(mfr_cc) AND isnull(mfr_ab), 0, mfr_end) | where mfr_end=1 OR mfr_cc>0 OR NOT isnull(mfr_ab) | sort 0 + num(_time), + num(mfr_end) | streamstats sum(mfr_end) AS mfr_run BY mfr_job<<?smf30.system>>, mfr_sys<<?>><<?smf30.job_number>>, mfr_jnum<<?>> | eval mfr_run=mfr_run-mfr_end, mfr_at=if(mfr_end=1, _time, null())<<?smf30.started>>, mfr_from=if(mfr_end=1, <<e:smf30.started>>, null())<<?>> | stats sum(mfr_end) AS mfr_ends, max(mfr_at) AS mfr_at, max(mfr_cc) AS mfr_top, first(mfr_ab) AS mfr_ab<<?smf30.started>>, first(mfr_from) AS mfr_from<<?>> BY mfr_job<<?smf30.system>>, mfr_sys<<?>><<?smf30.job_number>>, mfr_jnum<<?>>, mfr_run | where mfr_ends=1 | eval mfr_bad=if(NOT isnull(mfr_ab) OR mfr_top>={code_from}, 1, 0), mfr_day=strftime(mfr_at, \"%Y-%m-%d\"), mfr_said=if(isnull(mfr_ab), \"code \" . mfr_top, \"abend \" . mfr_ab) | eval mfr_badday=if(mfr_bad=1, mfr_day, null()), mfr_badon=if(mfr_bad=1, mfr_day . \" \" . mfr_said, null()) | sort 0 + num(mfr_at) | stats count AS mfr_runs, sum(mfr_bad) AS mfr_bad, dc(mfr_badday) AS mfr_days, values(mfr_badon) AS mfr_badon, max(mfr_at) AS mfr_at, last(mfr_said) AS mfr_said BY mfr_job<<?smf30.system>>, mfr_sys<<?>> | where mfr_days>={at_least_days} | eventstats count AS mfr_all | sort 0 - num(mfr_days), - num(mfr_bad), - num(mfr_at) | eval bad_on=mvjoin(mvindex(mfr_badon, max(0, mvcount(mfr_badon)-10), mvcount(mfr_badon)-1), \", \"), last_ended=strftime(mfr_at, \"%Y-%m-%dT%H:%M:%S%z\") | rename mfr_job AS job, mfr_runs AS runs, mfr_bad AS bad_runs, mfr_days AS bad_days, mfr_said AS last_result, mfr_all AS rows_in_all<<?smf30.system>>, mfr_sys AS system<<?>> | table job, <<?smf30.system>>system, <<?>>runs, bad_runs, bad_days, bad_on, last_ended, last_result, rows_in_all",
-      "reading": "How to read the rows: one row is one job. A run ended badly here with {bad}: name this rule in the answer. bad_runs of its runs ended so, on bad_days different days, by the day on which the run ended; bad_on has the last ten of them with the first abend or the highest code; last_result is how the last run ended, bad or not. Not seen: a run that a JCL or allocation error stopped can show code 0 or have no row, and a run that began before the window can lack the code of an earlier step."
+      "pipeline": "| eval mfr_end=if(lower(tostring(<<e:smf30.subtype>>))=lower(\"<<smf30.job_end_value>>\"), 1, 0), mfr_job=<<e:smf30.job>>, mfr_t=if(isnull(<<e:smf30.completion>>), null(), trim(tostring(<<e:smf30.completion>>))), mfr_ab=if(isnull(<<e:smf30.abend>>), null(), trim(tostring(<<e:smf30.abend>>)))<<?smf30.system>>, mfr_sys=if(isnull(<<e:smf30.system>>) OR trim(tostring(<<e:smf30.system>>))=\"\", \"unknown\", <<e:smf30.system>>)<<?>>, mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) | eval mfr_cc=tonumber(mfr_t), mfr_ab=case(NOT match(mfr_ab, \"^0*$\"), mfr_ab, mfr_t!=\"\" AND isnull(mfr_cc), mfr_t) | eval mfr_end=if(isnull(mfr_cc) AND isnull(mfr_ab), 0, mfr_end) | eval mfr_at=if(mfr_end=1, _time, null()), mfr_hit=if(NOT isnull(mfr_ab) OR mfr_cc>={code_from}, _time, null()) | stats sum(mfr_end) AS mfr_ends, max(mfr_at) AS mfr_at, max(mfr_cc) AS mfr_top, earliest(mfr_ab) AS mfr_ab, min(mfr_hit) AS mfr_hit BY mfr_job<<?smf30.system>>, mfr_sys<<?>>, mfr_jnum | where mfr_ends>0 | eval mfr_bad=if(isnull(mfr_hit), 0, 1), mfr_open=if(isnull(mfr_hit), 0, mfr_ends-1), mfr_day=strftime(if(mfr_ends=1, mfr_at, mfr_hit), \"%Y-%m-%d\"), mfr_said=if(isnull(mfr_ab), \"code \" . mfr_top, \"abend \" . mfr_ab) | eval mfr_said=if(mfr_ends>1 AND (mfr_top>0 OR NOT isnull(mfr_ab)), mfr_said . \" (one of \" . mfr_ends . \" runs)\", mfr_said) | eval mfr_badday=if(mfr_bad=1, mfr_day, null()), mfr_badon=if(mfr_bad=1, mfr_day . \" \" . mfr_said, null()) | sort 0 + num(mfr_at) | stats sum(mfr_ends) AS mfr_runs, sum(mfr_bad) AS mfr_bad, sum(mfr_open) AS mfr_open, dc(mfr_badday) AS mfr_days, values(mfr_badon) AS mfr_badon, max(mfr_at) AS mfr_at, last(mfr_said) AS mfr_said BY mfr_job<<?smf30.system>>, mfr_sys<<?>> | where mfr_days+mfr_open>={at_least_days} | eventstats count AS mfr_all | sort 0 - num(mfr_days), - num(mfr_bad), - num(mfr_at) | eval bad_on=mvjoin(mvindex(mfr_badon, max(0, mvcount(mfr_badon)-10), mvcount(mfr_badon)-1), \", \"), last_ended=strftime(mfr_at, \"%Y-%m-%dT%H:%M:%S%z\") | rename mfr_job AS job, mfr_runs AS runs, mfr_bad AS bad_runs, mfr_open AS maybe_bad, mfr_days AS bad_days, mfr_said AS last_result, mfr_all AS rows_in_all<<?smf30.system>>, mfr_sys AS system<<?>> | table job, <<?smf30.system>>system, <<?>>runs, bad_runs, maybe_bad, bad_days, bad_on, last_ended, last_result, rows_in_all",
+      "reading": "How to read the rows: one row is one job. A run ended badly here with {bad}: name this rule in the answer. bad_runs of its runs ended so, on bad_days different days, by the day on which the run ended; bad_on has the last ten of them with the first abend or the highest code; last_result is how the last run ended, bad or not. maybe_bad: so many more runs may have ended badly too, because they share their job number with one that did; above 0, say \"at least\" with bad_runs and bad_days, which can then lie below the number of days asked for. Not seen: a run without a job-end record; a run that a JCL or allocation error stopped can show code 0 or have no row, and a run that began before the window can lack the code of an earlier step."
     }
   ]
 }

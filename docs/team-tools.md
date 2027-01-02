@@ -236,13 +236,13 @@ The searches of an [investigation](agent.md#investigation) start only while one 
   as `unknown`. JES uses numbers again, so a run is the name, the number and the time together;
 - <a id="splunk-step-system"></a>`system`: the field with SMF30SID, the system a step ran on. The three searches over steps then show it, and `smf_jobs_by_program` counts a job for each system. A question that names no z/OS system
   is then [read first where the rows show the job](agent.md#several-zos-systems). Where the field holds another name than the systems file, give that one as `other_names` in the [site map](deploy.md#site-map). At a site with several systems the model is told of a row without it that it does not show the system;
-- `job_end_value`, `started` and `bad_code_from`, for the searches over whole jobs.
+- `job_end_value`, `started` and `bad_code_from`, for the searches over whole jobs, which need `job_number` too.
 
 <a id="splunk-whole-jobs"></a>
 **Whole jobs.** `job_end_value`, what `subtype` holds for a job end (SMF writes `5`), turns on two more searches: the runs of one job, and the jobs that ended badly, how often and on how many days. Bad is an abend in any step, or a code from the number on that the question gives,
 else from `bad_code_from`; the answer names it. `started` is the field with the start (SMF30SIT, SMF30STD).
 
-A job-end record holds only the last step's code (SA38-0667-09, pages 296 and 297), so the step ends are read too and the highest code is shown. Without `job_number` and `system`, runs of one name at the same time or on several systems are mixed. `good_code` makes both searches faster. First ask for a job whose failed run you know.
+A job-end record holds only the last step's code (SA38-0667-09, pages 296 and 297), so the step ends are read too. A run is the job, the `system` if named, and the job number. Runs that share a number stay one row with `job_ends` above 1; when one of them was bad, the others count as `maybe_bad`, never as good. `good_code` makes both searches faster. First ask for a job whose failed run you know.
 
 <a id="splunk-step-names"></a>
 **Step names in a procedure.** `step` is meant for the field with SMF30STM, the name on `EXEC PGM=`, and `procstep` for SMF30PSN, the step of the job that called the procedure, blank outside one (z/OS 2.2 MVS SMF,

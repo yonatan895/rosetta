@@ -4442,8 +4442,9 @@ REFUSED = {
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-bridge"}),
         ("zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty", {"zosRead.enabledTools": ["dataset_read", "member_list"]}),
         (("toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of", "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}",
-          "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of teamTools.splunk.config"),
-         {"toolResearch.splunk.smf.smf30.job": "1st", "toolResearch.splunk.smf.smf30.good_code": "0004", "toolResearch.splunk.smf.smf30.index": "idx_other"}),
+          "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of teamTools.splunk.config",
+          "toolResearch.splunk.smf.smf30.job_end_value needs job_number: without it the runs of one job cannot be told apart"),
+         {"toolResearch.splunk.smf.smf30.job_end_value": "5", "toolResearch.splunk.smf.smf30.job": "1st", "toolResearch.splunk.smf.smf30.good_code": "0004", "toolResearch.splunk.smf.smf30.index": "idx_other"}),
     ],
     "the audit Secret in the entry's place": [
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-audit", "toolResearch.auditKey.secretName": ""}),

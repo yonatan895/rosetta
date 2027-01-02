@@ -1570,7 +1570,7 @@ def test_the_site_probe_says_whether_the_last_day_holds_any_step_end(
         tmp_path: Path, monkeypatch, step_ends: int, records: int, want: tuple[str, str | None]):
     """Kills: a wrong step-end name or value found only when a user is told nothing failed."""
     fake = FakeSplunkMcp()
-    env = _agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5"}})
+    env = _agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5", "job_number": "F_JNM"}})
 
     def result(query: str) -> dict[str, object]:
         if 'index="smf_a"' in query and "stats" not in query:
@@ -1961,14 +1961,15 @@ _WHOLE = {"job_end_value": "5", "good_code": "0000", "job_number": "F_JNM", "sys
 
 
 def _ended(hours: float, job: str, number: str, system: str, *codes: str, ends: bool = True) -> list[dict[str, object]]:
-    """The records of one run that ended so many hours ago: a step end for each code, then the job end with the last step's code alone, as
-    SMF writes it, and the continuation record that holds no code."""
+    """The records of one run that ended so many hours ago: a step end for each code (an abend in its own field, a user abend where the code
+    stands), then the job end with the last step's code alone, as SMF writes it, and the continuation record that holds no code."""
     at = _NOON.timestamp() - hours * 3600
     held = {"index": "smf_a", "sourcetype": "st:a", "F_JOB": job, "F_JNM": number, "s.sid": system}
-    said = [{"F_CC": "0000", "F_ABEND": code} if code.startswith("S") else {"F_CC": code, "F_ABEND": "0000"} for code in codes]
+    said = [{"F_CC": "0000", "F_ABEND": code} if code.startswith("S") else {"F_CC": code} if code.startswith("U") else {"F_CC": code, "F_ABEND": "0000"}
+            for code in codes]
     steps = [{**held, "_time": at - len(codes) + i, "F_SUB": "4", **one} for i, one in enumerate(said)]
     end = {**held, "_time": at, "F_SUB": "5"}
-    return steps + ([{**end, "F_FROM": f"{number} began", "F_CC": said[-1]["F_CC"], "F_ABEND": "0000"}, end] if ends else [])
+    return steps + ([{**end, "F_FROM": f"began {number}", "F_CC": said[-1]["F_CC"], "F_ABEND": "0000"}, end] if ends else [])
 
 
 def _asked_of(fake: FakeSplunkMcp, events: list[dict[str, object]]) -> None:
@@ -1981,14 +1982,15 @@ def _asked_of(fake: FakeSplunkMcp, events: list[dict[str, object]]) -> None:
     fake.result = result
 
 
-def test_the_searches_over_whole_jobs_find_every_bad_run_and_keep_systems_apart(tmp_path: Path):
-    """Kills: a run judged by its last step alone, as its job-end record says it; a good rerun, or the same name on another system, that takes
-    the code of its neighbour; two bad runs of one day counted as two days; a job still running or a continuation record counted as a run; a number of the question that gives way to the
-    site's; a cut list without its total."""
+def test_the_searches_over_whole_jobs_find_every_bad_run_and_split_none_by_guess(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Kills: a run judged by its last step alone, as its job-end record says it; a run that takes the code of another, on another system or
+    between its steps; a job number used again, whose runs are split by guess, or called good; two bad runs of one day counted as two days; a job
+    still running or a continuation record counted as a run; a number of the question that gives way to the site's; a cut list without its total."""
     records = [
-        *_ended(75, "PAY01", "J1", "SYSA", "0004", "S0C7", "0000"), *_ended(50, "PAY01", "J2", "SYSA", "0012", "0000"),
-        *_ended(49, "PAY01", "J2", "SYSA", "0000", "0000"), *_ended(50 + 1.5 / 3600, "PAY01", "J2", "SYSB", "0004"), *_ended(2, "PAY01", "J4", "SYSA", "0000", "0008"),
-        *_ended(5, "PAY01", "J3", "SYSA", "0008"), *_ended(1, "PAY01", "J5", "SYSA", "0016", ends=False), *_ended(3, "GOOD", "J6", "SYSA", "0000"), *_ended(200, "PAY01", "J0", "SYSA", "S222")]
+        *_ended(75, "PAY01", "J1", "SYSA", "0004", "S0C7", "S0C4", "0000"), *_ended(75 + 2.5 / 3600, "PAY01", "J9", "SYSA", "0000"),
+        *_ended(50, "PAY01", "J2", "SYSA", "0012", "0000"), *_ended(49, "PAY01", "J2", "SYSA", "0000", "0000"),
+        *_ended(48, "PAY01", "J2", "SYSB", "0004"), *_ended(2, "PAY01", "J4", "SYSA", "U4038", "0000"), *_ended(5, "PAY01", "J3", "SYSA", "0008"),
+        *_ended(1, "PAY01", "J5", "SYSA", "0016", ends=False), *_ended(3, "GOOD", "J6", "SYSA", "0000"), *_ended(200, "PAY01", "J0", "SYSA", "S222")]
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], **_WHOLE}}), transport=fake.transport())
     _asked_of(fake, records)
@@ -1998,21 +2000,30 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_keep_systems_apart(
         return [tuple(row.values()) for row in json.loads(said.split("\n")[2])["rows"]]
 
     assert rows("smf_fixed_job_runs", job="PAY01") == [
-        ("2027-01-01T10:00:00+0200", "J4 began", "PAY01", "SYSA", "J4", 8, "", 6), ("2027-01-01T07:00:00+0200", "J3 began", "PAY01", "SYSA", "J3", 8, "", 6),
-        ("2026-12-30T11:00:00+0200", "J2 began", "PAY01", "SYSA", "J2", 0, "", 6), ("2026-12-30T10:00:00+0200", "J2 began", "PAY01", "SYSA", "J2", 12, "", 6),
-        ("2026-12-30T09:59:58+0200", "J2 began", "PAY01", "SYSB", "J2", 4, "", 6), ("2026-12-29T09:00:00+0200", "J1 began", "PAY01", "SYSA", "J1", "", "S0C7", 6)]
-    bad = ("PAY01", "SYSA", 5, 4, 3, "2026-12-29 abend S0C7, 2026-12-30 code 12, 2027-01-01 code 8", "2027-01-01T10:00:00+0200", "code 8", 1)
-    other = ("PAY01", "SYSB", 1, 1, 1, "2026-12-30 code 4", "2026-12-30T09:59:58+0200", "code 4", 2)
-    assert rows("smf_fixed_failed_jobs") == rows("smf_fixed_failed_jobs", at_least_days=3) == [bad]
-    assert rows("smf_fixed_failed_jobs", at_least_days=4) == []
+        ("2027-01-01T10:00:00+0200", "began J4", "PAY01", "SYSA", "J4", 1, "", "U4038", 6), ("2027-01-01T07:00:00+0200", "began J3", "PAY01", "SYSA", "J3", 1, 8, "", 6),
+        ("2026-12-30T12:00:00+0200", "began J2", "PAY01", "SYSB", "J2", 1, 4, "", 6),
+        ("2026-12-30T10:00:00+0200, 2026-12-30T11:00:00+0200", "began J2", "PAY01", "SYSA", "J2", 2, 12, "", 6),
+        ("2026-12-29T09:00:00+0200", "began J1", "PAY01", "SYSA", "J1", 1, "", "S0C7", 6),
+        ("2026-12-29T08:59:57+0200", "began J9", "PAY01", "SYSA", "J9", 1, 0, "", 6)]
+    bad = ("PAY01", "SYSA", 6, 4, 1, 3, "2026-12-29 abend S0C7, 2026-12-30 code 12 (one of 2 runs), 2027-01-01 abend U4038, 2027-01-01 code 8",
+           "2027-01-01T10:00:00+0200", "abend U4038", 1)
+    other = ("PAY01", "SYSB", 1, 1, 0, 1, "2026-12-30 code 4", "2026-12-30T12:00:00+0200", "code 4", 2)
+    # Three days for certain, and a fourth is possible.
+    assert rows("smf_fixed_failed_jobs") == rows("smf_fixed_failed_jobs", at_least_days=4) == [bad]
+    assert rows("smf_fixed_failed_jobs", at_least_days=5) == []
     assert rows("smf_fixed_failed_jobs", code_from=4) == [(*bad[:-1], 2), other]
-    assert [row[3:6] for row in rows("smf_fixed_failed_jobs", code_from=4096)] == [(1, 1, "2026-12-29 abend S0C7")]
-    # With the switch alone: abends only, and no column for what the site does not name. A cut list says how many there are.
-    gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5"}}, max_rows=20), transport=fake.transport())
-    _asked_of(fake, [*records, *(one for n in range(25) for one in _ended(5, f"T{n}", "J7", "SYSA", "S322"))])
+    assert [row[3:7] for row in rows("smf_fixed_failed_jobs", code_from=4096)] == [(2, 0, 2, "2026-12-29 abend S0C7, 2027-01-01 abend U4038")]
+    # Without the optional names: abends only, no column for what the site does not name, and two systems with one number are not told apart. A cut
+    # list says how many there are; where Splunk runs out of memory for that, the total is missing and no row is.
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5", "job_number": "F_JNM"}}, max_rows=20), transport=fake.transport())
+    _asked_of(fake, [*(one for n in range(25) for one in _ended(5, f"T{n}", "J7", "SYSA", "S322")), *_ended(5, "T0", "J7", "SYSB", "0000"),
+                     *(one for n in range(11) for one in _ended(5, "T1", f"N{n}", "SYSA", f"S{n + 100}"))])
     found = rows("smf_fixed_failed_jobs", gateway)
-    assert len(found) == 20 and found[1] == ("T0", 1, 1, 1, "2027-01-01 abend S322", "2027-01-01T07:00:00+0200", "abend S322", 26)
-    assert rows("smf_fixed_job_runs", gateway, job="PAY01")[0] == ("2027-01-01T10:00:00+0200", "PAY01", 8, "", 6)
+    assert len(found) == 20 and found[0][1:5] == (12, 12, 0, 1) and "S100" not in found[0][5] and "S101" not in found[0][5] and "S322" in found[0][5]
+    assert ("T0", 2, 1, 1, 1, "2027-01-01 abend S322 (one of 2 runs)", "2027-01-01T07:00:00+0200", "abend S322 (one of 2 runs)", 25) in found
+    assert rows("smf_fixed_job_runs", gateway, job="T2") == [("2027-01-01T07:00:00+0200", "T2", "J7", 1, "", "S322", 1)]
+    monkeypatch.setattr(spl_model, "ROOM", 10)
+    assert rows("smf_fixed_failed_jobs", gateway) == [row[:-1] for row in found]
     # Nothing found and no job end with a code at all: the site's value or field may be wrong.
     _asked_of(fake, [{**one, "F_SUB": "4"} for one in records])
     assert _agent_run(gateway, "smf_fixed_failed_jobs", days=7)["content"][0]["text"].endswith("\n" + smf.JOB_ENDS_LINE)
@@ -2029,6 +2040,7 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_keep_systems_apart(
     ({"smf30": {**SMF_NAMES["smf30"], "subtype_value": '4" OR index="x'}}, "smf30.subtype_value must match"),
     ({"smf30": {**SMF_NAMES["smf30"], "good_code": "04"}}, "smf30.good_code must match 0{1,8}"),  # drops rows
     ({"smf30": {**SMF_NAMES["smf30"], "job_number": 'J" OR index="x'}}, "smf30.job_number must be a plain field name"),
+    ({"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5"}}, "smf30.job_end_value needs job_number: without it the runs of one job"),
 ])
 def test_site_names_are_checked_and_errors_name_keys_never_values(tmp_path: Path, names: dict[str, Any],
                                                                    message: str):

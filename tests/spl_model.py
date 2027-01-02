@@ -419,9 +419,11 @@ def _stats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 made[name] = len(held)
             elif what == "dc":
                 made[name] = len({_text(h) for h in held})
-            elif what in ("first", "last", "values"):
+            elif what in ("first", "last", "earliest", "values"):
+                if what == "earliest":
+                    held = [r[of] for r in sorted(members, key=lambda r: r["_time"]) if r.get(of) is not None]
                 if held:
-                    made[name] = sorted({_text(h) for h in held}) if what == "values" else held[0 if what == "first" else -1]
+                    made[name] = sorted({_text(h) for h in held}) if what == "values" else held[-1 if what == "last" else 0]
             elif what in _AGGREGATES:
                 value = _AGGREGATES[what]([n for h in held if (n := _num(h)) is not None])
                 if value is not None:
@@ -432,27 +434,14 @@ def _stats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+# Splunk's limit of memory, counted in rows: above it stats writes to disk and goes on, while eventstats stops adding its fields. streamstats does
+# too, which loses what is counted by them, so it is not read here.
+ROOM = 10_000
+
+
 def _eventstats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     (made,) = _stats(reader, rows)
-    return [{**row, **made} for row in rows]
-
-
-def _streamstats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One running sum, the row itself included; a row without a BY field gets none."""
-    for word in ("sum", "("):
-        reader.expect(word)
-    of = reader.next()[1]
-    for word in (")", "AS"):
-        reader.expect(word)
-    name = reader.next()[1]
-    reader.expect("BY")
-    by, sums = _names(reader), dict[tuple[Any, ...], float]()
-    for row in rows:
-        key = tuple(row.get(b) for b in by)
-        if None not in key:
-            sums[key] = sums.get(key, 0) + (_num(row.get(of)) or 0)
-            row[name] = sums[key]
-    return rows
+    return [{**row, **made} if len(rows) <= ROOM else row for row in rows]
 
 
 def _sort(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -503,7 +492,7 @@ def _rename(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [{names.get(k, k): v for k, v in row.items()} for row in rows]
 
 
-_COMMANDS = {"where": _where, "eval": _eval, "stats": _stats, "eventstats": _eventstats, "streamstats": _streamstats, "sort": _sort, "table": _table,
+_COMMANDS = {"where": _where, "eval": _eval, "stats": _stats, "eventstats": _eventstats, "sort": _sort, "table": _table,
              "head": _head, "rename": _rename, "fieldsummary": _fieldsummary}
 
 

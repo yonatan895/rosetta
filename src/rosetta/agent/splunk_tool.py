@@ -226,6 +226,7 @@ BAD_ABENDS: Final = "an abend in any step; no completion code counts as bad"
 NO_SYSTEM_LINE: Final = "The site names no field for the system, so jobs of one name on several systems are not told apart."
 NO_START_LINE: Final = "The site names no field for the start of a job, so no start is known."
 ROWS_IN_ALL_LINE: Final = "The search found {count} rows in all."
+NO_TOTAL_LINE: Final = "Splunk gave no total, so it is not known whether rows are missing here: do not call this list complete."
 _ROWS_IN_ALL: Final = "rows_in_all"
 ABENDS_ONLY: Final = 4096  # above every completion code
 # The tool line of a deployment that offers its own templates only.
@@ -978,7 +979,7 @@ def whole_jobs_read(read: SourceRead, rows: Sequence[object]) -> str:
         said += [NO_SYSTEM_LINE] if "system" not in first else []
         said += [NO_START_LINE] if "ended" in first and "started" not in first else []
         count = str(first.get(_ROWS_IN_ALL, ""))
-        said += [ROWS_IN_ALL_LINE.format(count=count)] if count.isascii() and count.isdigit() else []
+        said += [ROWS_IN_ALL_LINE.format(count=count) if count.isascii() and count.isdigit() else NO_TOTAL_LINE]
     return " ".join(said)
 
 

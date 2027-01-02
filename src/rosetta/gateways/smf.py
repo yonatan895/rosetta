@@ -186,6 +186,7 @@ def site_names_from_doc(
     """The site names per source, checked. Each source present needs exactly its keys and may add
     its optional ones; a source absent leaves its templates unavailable. Messages name the source and the key, never a value."""
     rule, optional = load_field_rule(), optional_names()
+    given = json.loads(DATA_FILE.read_text(encoding="utf-8"))["sources"]
     if not isinstance(doc, dict):
         raise GatewayConfigError(f"{NAMES_FILE_ENV} must hold one JSON object")
     unknown = sorted(set(doc) - set(sources))
@@ -196,6 +197,7 @@ def site_names_from_doc(
         where = f"{NAMES_FILE_ENV} {source}"
         expected = {*SITE_KEYS, *sources[source]}
         extra = optional[source]
+        needs = {name: spec["needs"] for name, spec in given[source].get("optional", {}).items() if "needs" in spec}
         if not isinstance(names, dict) or set(names) - set(extra) != expected:
             raise GatewayConfigError(f"{where} must have exactly: {', '.join(sorted(expected))}")
         index, sourcetype, days = names["index"], names["sourcetype"], names["retention_days"]
@@ -218,6 +220,8 @@ def site_names_from_doc(
                     raise GatewayConfigError(f"{where}.{name} must be a plain field name")
             elif not isinstance(names[name], str) or not pattern.fullmatch(names[name]):
                 raise GatewayConfigError(f"{where}.{name} must match {pattern.pattern}")
+            if (need := needs.get(name)) and need["name"] not in names:
+                raise GatewayConfigError(f"{where}.{name} needs {need['name']}: {need['why']}")
         checked[source] = dict(names)
     return checked
 

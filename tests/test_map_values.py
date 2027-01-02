@@ -4093,6 +4093,8 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
                  id="retention out of range"),
     pytest.param(SMF30_RAW + "good_code=0F9", "TOOL_RESEARCH_SPLUNK_SMF30 good_code must match 0{1,8}; the value is not "
                  "shown", id="a good code above zero"),
+    pytest.param(SMF30_RAW + "job_end_value=5", "TOOL_RESEARCH_SPLUNK_SMF30 job_end_value needs job_number: without it the runs of one job "
+                 "cannot be told apart", id="whole jobs without the job number"),
 ])
 def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, want):
     """A malformed SMF key is refused whenever it is set, naming the key and the rule, never

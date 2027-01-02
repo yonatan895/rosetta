@@ -1047,6 +1047,9 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- fail (printf "toolResearch.splunk.smf.%s.%s must be %s; the value is not shown (%s in airgap.env)" $source $name $rule $key) -}}
 {{- end -}}
 {{- end -}}
+{{- if and (hasKey $block "job_end_value") (not (hasKey $block "job_number")) -}}
+{{- fail (printf "toolResearch.splunk.smf.%s.job_end_value needs job_number: without it the runs of one job cannot be told apart (%s in airgap.env)" $source $key) -}}
+{{- end -}}
 {{- if not (has (toString $block.index) $allowed) -}}
 {{- fail (printf "toolResearch.splunk.smf.%s.index must be listed in backend.allowed_indexes of teamTools.splunk.config: the gateway refuses to start otherwise (ADR-0015 D2); the value is not shown (%s in airgap.env)" $source $key) -}}
 {{- end -}}
