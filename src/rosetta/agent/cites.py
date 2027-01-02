@@ -36,6 +36,10 @@ _CITATION_ALIAS_HEADER_RE = re.compile(
 # A discrete marker prefix, not a char-set lstrip, so "- **cite**" leaves whole pairs.
 _MARKER_RE = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+|\[\d+\]:?\s*)+")
 
+# Excerpt numbers that a model writes beside a citation: [4], [#4], [4, 7], one or more in a row.
+_BESIDE_RE = re.compile(r"\[#?\d{1,9}(?:,[ \t]?#?\d{1,9}){0,15}\]")
+_NUMBERS_AHEAD_RE = re.compile(rf"(?:{_BESIDE_RE.pattern}:?\s*)+")
+
 _WRAP_CHARS = "`\"'*_"
 _WRAP_PAIRS = {"\u201c": "\u201d", "\u2018": "\u2019"}
 
@@ -115,6 +119,18 @@ def normalize_citation_line(line: str) -> str:
 
 _normalize_citation_line = normalize_citation_line
 
+
+def _without_numbers_beside(candidate: str) -> str:
+    """A normalized candidate without the excerpt numbers before and behind it. They name no page: the words do."""
+    ahead = _NUMBERS_AHEAD_RE.match(candidate)
+    start, end = ahead.end() if ahead else 0, len(candidate)
+    while (opens := candidate.rfind("[", start, end)) >= 0 and _BESIDE_RE.fullmatch(candidate, opens, end):
+        end = opens
+        while end > start and candidate[end - 1].isspace():
+            end -= 1
+    return normalize_citation_line(candidate[start:end]) if (start, end) != (0, len(candidate)) else candidate
+
+
 # Dash forms read as one when a listed citation is matched to the supplied ones.
 DASH_FORMS = dict.fromkeys(
     map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
@@ -128,7 +144,8 @@ _PDF_PAGE_RE = re.compile(
 def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     """The supplied citation a listed one stands for, else None: the same string, or the only
     supplied citation it equals once dash forms, surrounding white space and closing punctuation
-    are set aside. Two such citations, or any other difference, match nothing.
+    are set aside. Two such citations, or any other difference, match nothing. Only a line that matches
+    nothing is read again without the excerpt numbers beside it, as strictly.
 
     A supplied citation that names both pages, `p. 25 (PDF page 47)`, is also meant by either page
     alone (`p. 25`, `p. 47`, `p. PDF 47`) and by both written another way, unless that text can
@@ -155,10 +172,15 @@ def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
         by_form.setdefault(key, cites.pop() if len(cites) == 1 else None)
 
     def match(candidate: str) -> str | None:
-        if candidate in allowed:
-            return candidate
-        # Punctuation after a wrapped citation hides the wrap from the first peel.
-        return by_form.get(form(normalize_citation_line(candidate.rstrip(_CITE_EDGE))))
+        while candidate not in allowed:
+            # Punctuation after a wrapped citation hides the wrap from the first peel.
+            bare = normalize_citation_line(candidate.rstrip(_CITE_EDGE))
+            if form(bare) in by_form:
+                return by_form[form(bare)]
+            candidate = _without_numbers_beside(bare)
+            if candidate == bare:
+                return None
+        return candidate
 
     return match
 
@@ -264,7 +286,7 @@ def split_unauthorized_citations(
     rejected: list[str] = []
     for line in text.splitlines():
         candidate = _normalize_citation_line(line)
-        if candidate in allowed:
+        if candidate in allowed or _without_numbers_beside(candidate) in allowed:
             kept.append(line)
             continue
         if is_citation_shaped(candidate, doc_ids) or _is_docno_led_fragment(candidate, doc_ids):

@@ -1689,6 +1689,20 @@ _PRINTED = _AT + "25 (PDF page 47)"
     pytest.param(f"Citations:\n- {_AT}25\n- {_AT}PDF 47", [_PRINTED, _AT + "25 (PDF page 90)", _AT + "26 (PDF page 47)"],
                  [], 0, 2, id="a-page-two-passages-share"),
     pytest.param(f"Citations:\n- {_AT}47.", [_PRINTED, _AT + "47"], [_AT + "47"], 1, 0, id="supplied-as-written"),
+    # Excerpt numbers beside a citation. The words decide the page, so the number of another excerpt names no second one.
+    pytest.param(f"### Citations:\n\n{_LISTED} [1]\n{_LISTED_OTHER} [3, 7]", [_LISTED, _LISTED_OTHER], [_LISTED, _LISTED_OTHER],
+                 2, 0, id="numbers-behind"),
+    pytest.param(f"Citations:\n- [#4] {_LISTED}\n- [#4][7]: **{_LISTED_OTHER}** [4] [#7, #8].", [_LISTED, _LISTED_OTHER],
+                 [_LISTED, _LISTED_OTHER], 2, 0, id="numbers-before"),
+    pytest.param(f"Citations:\n- {_LISTED} [2]", [_LISTED, _LISTED_OTHER], [_LISTED], 1, 0, id="another-excerpts-number"),
+    pytest.param(f"Citations:\n- {_AT}25 [4]", [_PRINTED], [_PRINTED], 1, 0, id="printed-page-and-a-number"),
+    pytest.param(f"Citations:\n- {_AT}9 [8]\n- {_LISTED.replace('Chapter 2', 'Chapter 4')} [8]", [_LISTED], [], 0, 2,
+                 id="a-number-makes-no-citation"),
+    pytest.param(f"Citations:\n- {_LISTED} [see 8]\n- {_LISTED} (1)\n- {_LISTED} [8] and more", [_LISTED], [], 0, 3,
+                 id="words-behind"),
+    pytest.param("Citations:\n- " + _LISTED.replace("–", "—") + " [8]", [_LISTED, _LISTED.replace("–", "-")], [], 0, 1,
+                 id="two-candidates-and-a-number"),
+    pytest.param(f"Citations:\n- {_AT}7 [2]", [_AT + "7", _AT + "7 [2]"], [_AT + "7 [2]"], 0, 0, id="supplied-with-a-number"),
 ])
 def test_a_listed_citation_counts_as_the_only_supplied_one_it_can_mean(
         section, supplied, validated, repaired, unmapped):
@@ -5218,6 +5232,9 @@ def test_parse_answer_shows_and_counts_hyphen_led_lines_ending_in_a_supplied_ref
     parsed = parse_answer(listed + cited, evidence)
     assert parsed.answer == listed
     assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (2, 0)
+    # An excerpt number behind a supplied citation makes no invented one of it here either.
+    parsed = parse_answer(f"Release the lock.\n{_SPINDLE_CITE} [4]\nThen start it.{cited}", evidence)
+    assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (0, 0)
 
 
 def test_parse_answer_is_linear_in_a_hyphen_led_line():
