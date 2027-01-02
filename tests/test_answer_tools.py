@@ -2725,7 +2725,7 @@ async def test_a_search_over_whole_jobs_names_its_rule_what_the_site_does_not_re
         assert earlier_reads.parse_line(obs.ledger_line(), smf.offers) is not None
     asked = await smf.search("failed-jobs", days=7, code_from=4, at_least_days=3)
     assert asked.target == "failed-jobs at_least_days=3 code_from=4 days=7" and "highest code of 4 or more" in asked.prompt_block(4000)[0]
-    assert "code_from=4" in asked.ledger_line() and "| where mfr_days+mfr_open>=3 " in smf.fake.queries[-1] and "mfr_cc>=4," in smf.fake.queries[-1]
+    assert "code_from=4" in asked.ledger_line() and "| where mfr_days+mfr_more>=3 " in smf.fake.queries[-1] and "mfr_cc>=4," in smf.fake.queries[-1]
     # The rule stands also where nothing was found; what the rows do show is not said to be missing.
     rows[:] = []
     assert rule in (await smf.search("failed-jobs", days=7)).prompt_block(4000)[0]

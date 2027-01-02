@@ -242,7 +242,7 @@ The searches of an [investigation](agent.md#investigation) start only while one 
 **Whole jobs.** `job_end_value`, what `subtype` holds for a job end (SMF writes `5`), turns on two more searches: the runs of one job, and the jobs that ended badly, how often and on how many days. Bad is an abend in any step, or a code from the number on that the question gives,
 else from `bad_code_from`; the answer names it. `started` is the field with the start (SMF30SIT, SMF30STD).
 
-A job-end record holds only the last step's code (SA38-0667-09, pages 296 and 297), so the step ends are read too. A run is the job, the `system` if named, and the job number. Runs that share a number stay one row with `job_ends` above 1; when one of them was bad, the others count as `maybe_bad`, never as good. `good_code` makes both searches faster. First ask for a job whose failed run you know.
+A job-end record holds only the last step's code (SA38-0667-09, pages 296 and 297), so the step ends are read too. A run is the job, the `system` if named, and the job number. Runs that share a number stay one row with `job_ends` above 1; when one of them was bad, the others count as `maybe_bad`, never as good, and `bad_days` leaves them all out. `good_code` makes both searches faster. First ask for a job whose failed run you know.
 
 <a id="splunk-step-names"></a>
 **Step names in a procedure.** `step` is meant for the field with SMF30STM, the name on `EXEC PGM=`, and `procstep` for SMF30PSN, the step of the job that called the procedure, blank outside one (z/OS 2.2 MVS SMF,

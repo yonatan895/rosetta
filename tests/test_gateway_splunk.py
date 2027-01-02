@@ -1988,7 +1988,7 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_split_none_by_guess
     still running or a continuation record counted as a run; a number of the question that gives way to the site's; a cut list without its total."""
     records = [
         *_ended(75, "PAY01", "J1", "SYSA", "0004", "S0C7", "S0C4", "0000"), *_ended(75 + 2.5 / 3600, "PAY01", "J9", "SYSA", "0000"),
-        *_ended(50, "PAY01", "J2", "SYSA", "0012", "0000"), *_ended(49, "PAY01", "J2", "SYSA", "0000", "0000"),
+        *_ended(60 - 1 / 3600, "PAY01", "J2", "SYSA", "0012", "0000"), *_ended(25, "PAY01", "J2", "SYSA", "0000", "0012"),
         *_ended(48, "PAY01", "J2", "SYSB", "0004"), *_ended(2, "PAY01", "J4", "SYSA", "U4038", "0000"), *_ended(5, "PAY01", "J3", "SYSA", "0008"),
         *_ended(1, "PAY01", "J5", "SYSA", "0016", ends=False), *_ended(3, "GOOD", "J6", "SYSA", "0000"), *_ended(200, "PAY01", "J0", "SYSA", "S222")]
     fake = FakeSplunkMcp()
@@ -2001,14 +2001,14 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_split_none_by_guess
 
     assert rows("smf_fixed_job_runs", job="PAY01") == [
         ("2027-01-01T10:00:00+0200", "began J4", "PAY01", "SYSA", "J4", 1, "", "U4038", 6), ("2027-01-01T07:00:00+0200", "began J3", "PAY01", "SYSA", "J3", 1, 8, "", 6),
+        ("2026-12-30T00:00:01+0200, 2026-12-31T11:00:00+0200", "began J2", "PAY01", "SYSA", "J2", 2, 12, "", 6),
         ("2026-12-30T12:00:00+0200", "began J2", "PAY01", "SYSB", "J2", 1, 4, "", 6),
-        ("2026-12-30T10:00:00+0200, 2026-12-30T11:00:00+0200", "began J2", "PAY01", "SYSA", "J2", 2, 12, "", 6),
         ("2026-12-29T09:00:00+0200", "began J1", "PAY01", "SYSA", "J1", 1, "", "S0C7", 6),
         ("2026-12-29T08:59:57+0200", "began J9", "PAY01", "SYSA", "J9", 1, 0, "", 6)]
-    bad = ("PAY01", "SYSA", 6, 4, 1, 3, "2026-12-29 abend S0C7, 2026-12-30 code 12 (one of 2 runs), 2027-01-01 abend U4038, 2027-01-01 code 8",
+    bad = ("PAY01", "SYSA", 6, 4, 1, 2, "2026-12-29 abend S0C7, 2026-12-29 code 12 (one of 2 runs), 2027-01-01 abend U4038, 2027-01-01 code 8",
            "2027-01-01T10:00:00+0200", "abend U4038", 1)
     other = ("PAY01", "SYSB", 1, 1, 0, 1, "2026-12-30 code 4", "2026-12-30T12:00:00+0200", "code 4", 2)
-    # Three days for certain, and a fourth is possible.
+    # Two days for certain. The two runs of J2 may have ended badly on two more, as they did, the first after midnight.
     assert rows("smf_fixed_failed_jobs") == rows("smf_fixed_failed_jobs", at_least_days=4) == [bad]
     assert rows("smf_fixed_failed_jobs", at_least_days=5) == []
     assert rows("smf_fixed_failed_jobs", code_from=4) == [(*bad[:-1], 2), other]
@@ -2016,11 +2016,11 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_split_none_by_guess
     # Without the optional names: abends only, no column for what the site does not name, and two systems with one number are not told apart. A cut
     # list says how many there are; where Splunk runs out of memory for that, the total is missing and no row is.
     gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5", "job_number": "F_JNM"}}, max_rows=20), transport=fake.transport())
-    _asked_of(fake, [*(one for n in range(25) for one in _ended(5, f"T{n}", "J7", "SYSA", "S322")), *_ended(5, "T0", "J7", "SYSB", "0000"),
+    _asked_of(fake, [*(one for n in range(25) for one in _ended(5, f"T{n}", "J7", "SYSA", "S322")), *_ended(5, "T0", "J7", "SYSB", "0000"), *_ended(6, "T0", "J8", "SYSA", "S322"),
                      *(one for n in range(11) for one in _ended(5, "T1", f"N{n}", "SYSA", f"S{n + 100}"))])
     found = rows("smf_fixed_failed_jobs", gateway)
     assert len(found) == 20 and found[0][1:5] == (12, 12, 0, 1) and "S100" not in found[0][5] and "S101" not in found[0][5] and "S322" in found[0][5]
-    assert ("T0", 2, 1, 1, 1, "2027-01-01 abend S322 (one of 2 runs)", "2027-01-01T07:00:00+0200", "abend S322 (one of 2 runs)", 25) in found
+    assert ("T0", 3, 2, 1, 1, "2027-01-01 abend S322, 2027-01-01 abend S322 (one of 2 runs)", "2027-01-01T07:00:00+0200", "abend S322 (one of 2 runs)", 25) in found
     assert rows("smf_fixed_job_runs", gateway, job="T2") == [("2027-01-01T07:00:00+0200", "T2", "J7", 1, "", "S322", 1)]
     monkeypatch.setattr(spl_model, "ROOM", 10)
     assert rows("smf_fixed_failed_jobs", gateway) == [row[:-1] for row in found]
