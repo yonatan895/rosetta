@@ -28,11 +28,11 @@ These stop a job before its first line, or are not named by `setup`.
 | `InvalidImageName`, or an image name that starts with `/` | `CI_APPROVED_REGISTRY` is not set, or is marked "protected" and the branch is not | Set it without the mark: registry and path, no slash at the end |
 | `... image is not present on list of allowed images`, `disallowed image` | The runner's lists do not cover the path | Set `allowed_images` and `allowed_services` to `<CI_APPROVED_REGISTRY>/**/*` |
 | `timed out waiting for pod to start` | The first job of a node waits for the large kit image | `poll_timeout = 900` in the runner configuration |
-| `exceeded quota`; exit code 137; `Evicted` | Quota, memory or local disk is too small for the pod | Change the runner's requests and limits, or the quota |
+| `exceeded quota`; exit code 137; `Evicted` | Quota, memory or local disk is too small for the pod | Change the runner's requests and limits, or the quota. In `test` and `hazards` fewer [processes](#7-the-tests-take-long) need less memory |
 | `Could not resolve host`, or the clone hangs | Network policy: job pods need the label `role=runner` | Keep `pod_labels` as in the example |
 | `x509: certificate signed by unknown authority` | GitLab uses a private certificate authority | Name its certificate in the `ca` field of the Runner resource |
 | `setup-services`: "Qdrant does not answer"; in an older release `not ready within 60s` | Qdrant could not write | [Its log](#4-read-the-log-of-a-service-container). Older release: [section 5](#5-an-older-release) |
-| "execution took longer than ... seconds" | The job reached its time limit. The four `test` jobs come closest, with 30 minutes | Give the job container one whole CPU, and allow jobs at least 40 minutes in the runner and the project. If it still happens, report the duration upstream |
+| "execution took longer than ... seconds" | The job reached its time limit. The four `test` jobs come closest, with 30 minutes | Give the job container [more CPU](#7-the-tests-take-long), one whole CPU at least, and allow jobs at least 40 minutes in the runner and the project. If it still happens, report the duration upstream |
 
 A project variable does **not** reach a service container: setting Qdrant's paths there changes nothing.
 
@@ -112,3 +112,29 @@ environment = ["QDRANT__STORAGE__STORAGE_PATH=/tmp/qdrant/storage", "QDRANT__STO
 
 In the kit image, inside the checkout, with the project variables exported: `sh scripts/gitlab_setup.sh check`. It prints the
 same list as the job, never a variable's value, and changes nothing.
+
+## 7. The tests take long
+
+**Queue or run?** The page of a job shows both on the right: "Queued" is the wait for a free runner, "Duration" the run.
+
+- Long in the queue: the runner has too few slots for the jobs. A runner with one slot runs the jobs of a pipeline one after
+  the other, so a pipeline takes the sum of their durations.
+- Long in the run: the job has too little CPU. A `test` job names its number of test processes in the line
+  `unit shard ...`. The logs of the tests follow only when all its processes have ended.
+
+**How many processes.** Without a setting a `test` job runs one process for each whole CPU of its limit (`cpu_limit` in the
+runner), at most four, and no more than one for each GiB of its memory limit after the first. `hazards` plants as many
+faults at a time. So first give the jobs CPU. The project variable `CI_TEST_PROCESSES` (1 to 8) sets the number by hand: for a runner without a
+CPU limit, where it is 1, or to lower it after exit code 137. More processes than CPUs save nothing.
+
+One `test` job in the kit image, with a memory limit of 5 GiB and about 1.8 GB of disk (the third job takes about a minute more):
+
+| CPU limit | Processes | Duration | Memory in use | With the page cache |
+|---|---|---|---|---|
+| 1 | 1 | 7 to 9 minutes | 1.0 GiB | 2.8 GiB |
+| 1 | 2 | 9 minutes | 1.5 GiB | 3.4 GiB |
+| 2 | 2 | 4 to 5 minutes | 1.5 to 2.0 GiB | 3.4 GiB |
+| 4 | 4 | 3 minutes | 2.5 to 3.1 GiB | 4.7 GiB |
+
+The page cache is no need: the system takes it back before it ends a process. `hazards` takes 133, 81 and 52 seconds with
+1, 2 and 4 CPUs, and at most 1 GiB.

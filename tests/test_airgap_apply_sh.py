@@ -65,10 +65,10 @@ case "$*" in
   *' get configmap rosetta-change-record '*)
     [ -e "$STATE/record" ] || exit 0
     case "$*" in *' -o name') echo configmap/rosetta-change-record; exit 0 ;; esac
-    key=${*##*.data.}
+    all=$*; key=${all##*.data.}
     sed -n "s/.*\"${key%\}}\":\"\([^\"]*\)\".*/\1/p" "$STATE/record" | tail -n 1 ;;
   *owner=helm,name=*)
-    release=${*#*owner=helm,name=}
+    all=$*; release=${all#*owner=helm,name=}
     if [ -e "$STATE/recorded.sed" ] || [ -e "$STATE/${release%% *}.yaml" ]; then echo secret/record; fi ;;
   *' get statefulset/qdrant '*) echo statefulset.apps/qdrant ;;
   *' get job ingest '*) printf %s "${INGEST_JOB:-}" ;;

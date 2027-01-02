@@ -107,12 +107,13 @@ PAYLOADS = json.loads((FIXTURES / "follower-payloads.json").read_text())
 
 @pytest.fixture
 def js_runtime() -> tuple[list[str], dict[str, str]]:
-    """node. The same follower tests run on the pinned OpenCode binary's own runtime (BUN_BE_BUN=1), which
-    is what loads the plugin, in the host-run tests/opencode_follower_contracts.py."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    return [node], {}
+    """node; in the kit image, which has none, the pinned OpenCode binary's own runtime, which is what loads the
+    plugin. The host-run tests/opencode_follower_contracts.py always takes that one."""
+    if node := shutil.which("node"):
+        return [node], {}
+    if opencode := shutil.which("opencode"):
+        return [opencode], {"BUN_BE_BUN": "1"}
+    pytest.skip("neither node nor opencode is installed")
 
 
 @pytest.fixture

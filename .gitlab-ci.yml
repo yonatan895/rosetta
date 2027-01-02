@@ -3,7 +3,7 @@
 # (tests/test_ci_gitlab_parity.py pins the correspondence and failure propagation).
 # Policy and setup: docs/deploy.md#ci-and-reviewer-maintenance-policy, ADR-0009 §2 and §8.
 #
-# Intentional differences from GitHub: 4 unit shards (not 8), lane selection for
+# Intentional differences from GitHub: as many test processes as the job has CPUs (not 4), lane selection for
 # branch pipelines, the `gate`/`wip` runner tags, the dev kit image with Task and
 # Helm used in place, no Docker-driven sim tests, Qdrant and OpenObserve as job
 # services where GitHub starts containers, no retry, and hygiene on markdown-only
@@ -35,6 +35,7 @@
 #   CI_QDRANT_IMAGE, CI_OPENOBSERVE_IMAGE  leave unset, unless the site registry shows another digest than
 #                         the defaults below; always by digest (scripts/airgap/ci_service_images.sh prints them).
 #   CI_RUNNER_TAG         optional: one tag for every pipeline (single-runner sites only).
+#   CI_TEST_PROCESSES     optional: processes of each test and hazards job, 1 to 8 (the runbook, section 7).
 #   Retired: CI_HELM_ARCHIVE is refused; PIP_FIND_LINKS and PIP_INDEX_URL are ignored.
 #
 # Air-gap contract: no route to pypi.org, Docker Hub or GitHub; the Python jobs fail
@@ -217,8 +218,7 @@ hygiene:
         exit 1
       fi
 
-# 4 shards from the duration-balanced layout GitHub runs with 8 (scripts/unit_evidence.py).
-# `python -m pytest` puts the checkout on sys.path for the tests.ci_shard plugin.
+# GitHub's 4 shards, by GitHub's own runner of a shard (scripts/unit_evidence.py).
 test:
   timeout: 30m
   extends: [.py-base, .gate-pipeline]
@@ -231,10 +231,8 @@ test:
     - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
     - python scripts/agent_doctor.py --python "$(command -v python)"
     - rm -f unit-junit.xml
-    # A project variable outranks a YAML one, so autoloading is turned off in the script.
     - sh scripts/gitlab_setup.sh pytest-options
-    - export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-    - python -m pytest -q -p anyio.pytest_plugin -p tests.ci_shard --unit-shard="$CI_NODE_INDEX" --unit-shards="$CI_NODE_TOTAL" --unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml
+    - python scripts/gitlab_processes.py unit "$CI_NODE_INDEX" "$CI_NODE_TOTAL" unit-junit.xml
     # One of the four jobs checks what the suite costs against tests/suite-ceiling.json.
     - if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi
     # The agents VM's process models: chosen by changed files on a merge request, always run elsewhere.
@@ -254,7 +252,7 @@ hazards:
   stage: test
   script:
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
-    - sh scripts/tools/run-task.sh qa:hazards PY="$(command -v python)" OUT="$CI_PROJECT_DIR/dist/critical-hazards"
+    - sh scripts/tools/run-task.sh qa:hazards PY="$(command -v python)" OUT="$CI_PROJECT_DIR/dist/critical-hazards" WORKERS="$(python scripts/gitlab_processes.py)"
   artifacts:
     when: always
     paths: [dist/critical-hazards/]

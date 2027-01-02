@@ -35,6 +35,7 @@ from tests.helpers_airgap import (
     system_path,
     write_stub,
 )
+from tests.helpers_posix_shells import posix_shells
 
 REGISTRY = REPO / "scripts" / "airgap" / "operator_keys.py"
 CONFIG_TOOL = REPO / "scripts" / "airgap" / "config_tool.py"
@@ -517,7 +518,7 @@ _FORMS = [
 ]
 
 
-@pytest.mark.parametrize(("shell", "end"), [("dash", "\n"), ("bash", "\r\n")])
+@pytest.mark.parametrize(("shell", "end"), [(posix_shells()[-1], "\n"), ("bash", "\r\n")])
 def test_each_quoting_form_reaches_the_scripts_as_written(tmp_path, shell, end):
     """Also with the line ends and the byte order mark of a Windows editor, in both shells."""
     make_bin_tree(tmp_path, ["common.sh"])
@@ -570,7 +571,7 @@ def test_a_line_that_is_no_plain_setting_is_refused_before_anything_runs(tmp_pat
 
 
 def test_the_reader_and_the_shells_agree_on_every_line_it_accepts(tmp_path):
-    """Generated lines, judged by dash and bash themselves: what is accepted runs nothing, says nothing
+    """Generated lines, judged by the shells themselves: what is accepted runs nothing, says nothing
     and gives the shell's own value."""
     import random
 
@@ -590,7 +591,7 @@ def test_the_reader_and_the_shells_agree_on_every_line_it_accepts(tmp_path):
             accepted.append(f"{values['K']}\0{values.get('L', '')}\0".encode())
     assert len(accepted) > 1000  # enough lines were judged
     script = f'i=0; while [ $i -lt {len(accepted)} ]; do K=; L=; . "./$i.env"; printf "%s\\0%s\\0" "$K" "$L"; i=$((i+1)); done'
-    for shell in ("dash", "bash"):
+    for shell in posix_shells():
         done = subprocess.run([shutil.which(shell), "-c", script], cwd=tmp_path, capture_output=True, check=False,
                               env={"PATH": "/nonexistent", "HOME": "/h", "LC_ALL": "C.UTF-8"})
         assert (done.returncode, done.stderr) == (0, b"")
