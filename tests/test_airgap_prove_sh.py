@@ -235,7 +235,7 @@ case "$*" in
     if [ -f "$PODS_FILE.read" ] && [ -f "$PODS_FILE.after" ]; then cat "$PODS_FILE.after"; else cat "$PODS_FILE"; fi
     : > "$PODS_FILE.read" ;;
   *'exec -i pod/'*' -c agent -- python3 -I - list')
-    pod=${*#*exec -i pod/}
+    all=$*; pod=${all#*exec -i pod/}
     pod=${pod%% *}
     root=$POD_ROOT
     [ ! -d "$POD_ROOT-$pod" ] || root="$POD_ROOT-$pod"
@@ -255,7 +255,7 @@ case "$*" in
     grep -q OPENID_PROVIDER_URL && [ "${SIGNIN_FAIL:-}" != 1 ] || exit 1 ;;
   *'exec -i pod/'*' -c agent -- python3 -')
     # The program itself is asked in tests/test_chat_api.py, against the agent.
-    pod=${*#*exec -i pod/}
+    all=$*; pod=${all#*exec -i pod/}
     grep -q live_tools && [ "${NO_LIVE_TOOLS:-}" != "${pod%% *}" ] || { echo 'nobody gets a live tool' >&2; exit 1; } ;;
   *'get secret openobserve-credentials '*)
     printf 'dGVzdA==' ;;

@@ -342,6 +342,8 @@ def test_an_arm_value_sourced_in_any_quoting_sets_only_its_key(tmp_path):
     from rosetta.eval import site_arms
 
     dash = shutil.which("dash") or "sh"
+    # Where sh is bash, as in the kit image, it changes these itself.
+    BASH_OWN = {"BASH_ARGC", "BASH_ARGV", "BASH_LINENO", "PIPESTATUS", "_"}
     marker = "@@SOURCED@@"
     script = f'set; echo {marker}; . ./airgap.env; set; echo {marker}; printf "%s" "$SITE_EVAL_ARMS"'
 
@@ -364,9 +366,9 @@ def test_an_arm_value_sourced_in_any_quoting_sets_only_its_key(tmp_path):
                                    env={"PATH": "/usr/bin:/bin", "ANSWER_SELECT_ENABLED": "canary"}, timeout=5)
                 assert r.returncode == 0 and r.stderr == "", (value, prefix, quote, r.stderr)
                 before, after, seen = r.stdout.split(marker + "\n")
-                changed = {k for k, v in names(after).items() if names(before).get(k) != v}
+                changed = {k for k, v in names(after).items() if names(before).get(k) != v} - BASH_OWN
                 assert changed == {"SITE_EVAL_ARMS"}, (value, prefix, quote, changed)
-                assert seen == value and names(after)["ANSWER_SELECT_ENABLED"] == "'canary'"
+                assert seen == value and names(after)["ANSWER_SELECT_ENABLED"] .strip("'") == "canary"
                 assert [p.name for p in work.iterdir()] == ["airgap.env"]
 
 

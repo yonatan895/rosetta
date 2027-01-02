@@ -303,7 +303,7 @@ esac
 
 # The second that the launcher waits between two refused patches passes at once.
 SLEEP = '#!/bin/sh\n[ "$*" != 1 ] && [ "$*" != "${SKIP:-}" ] || exit 0\nexec /bin/sleep "$@"\n'
-SKOPEO = '#!/bin/sh\nexec cat "registry/${*##*/}"\n'
+SKOPEO = '#!/bin/sh\nall=$*\nexec cat "registry/${all##*/}"\n'
 
 # python3 for the stages of a tree. A program that only judges or maps what it is given answers once for each content,
 # as install_rendering_helm does for Helm: the tree's programs, the arguments, the files and the input that it reads,

@@ -413,7 +413,9 @@ sh scripts/tools/run-task.sh qa:hazards OUT=/tmp/critical-hazards-candidate
 
 The offline GitLab runs the same suites from `.gitlab-ci.yml`, with these differences.
 
-- `test` is four shards. The first also checks the size of the suite, the third runs the agents VM's models.
+- `test` is four shards, each in as many processes as the job has CPUs
+  ([setting](runbooks/gitlab-pipeline.md#7-the-tests-take-long)). The first also checks the size of the suite, the
+  third runs the agents VM's models.
 - Qdrant and OpenObserve are mirrored services instead of containers. `sim` therefore leaves out `test_qdrant_auth.py` and
   `test_openwebui_proxy_nginx.py`, which need Docker.
 - Skipped and expected-to-fail tests fail every lane (`scripts/check_junit_clean.py`). `load` and `agent-probes` must hold
