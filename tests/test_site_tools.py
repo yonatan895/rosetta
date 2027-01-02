@@ -791,6 +791,22 @@ def test_each_read_of_a_case_is_cut_in_turn_so_that_a_comparison_shows_both_its_
     assert (list(never.texts), len(never.left_out)) == ([runs.NO_TEXT], 1)
 
 
+def test_a_cut_read_is_played_with_the_reads_that_a_call_then_makes_and_no_others():
+    """Counted with the reads that the cut one makes needless, a right tool with many reads seemed to fail. One that fails in a call still does."""
+    def half(then):
+        code = ("def run(reads, test):\n    names = reads.dataset_read(dataset='A.LIST')\n    old = names.whole or reads.dataset_read(dataset='A.LIST.OLD').ok\n"
+                "    got = reads.several([('dataset_list', {'pattern': 'A.' + one}) for one in " + then + "])\n"
+                "    return f'{len(got)} read' + ('' if old else ', the list was cut')")
+        listed = [{"read": "dataset_list", "arguments": {"pattern": f"A.{one}"}, "gives": {"rows": [{"name": f"A.{one}", "kind": "", "on_disk": None}]}} for one in "BCDEFGHIJKL"]
+        tool = files("site_listed", code, ["dataset_read", "dataset_list"], {"test": {"kind": "text"}}, [{"arguments": {"test": "x"}, "must_hold": ["11 read"], "reads": [
+            {"read": "dataset_read", "arguments": {"dataset": "A.LIST"}, "gives": {"lines": [*"BCDEFGHIJKL"]}}, *listed]}])
+        assert runs.judge(tool, "site_listed")["passed"]  # with 12 reads, as many as a call has
+        return list(runs.when_half_is_held_back(tool[1], runs.read(tool, "site_listed")).texts)
+
+    assert half("names.lines") == ["5 read, the list was cut"]  # 7 reads
+    assert half("'BCDEFGHIJKL'") == ["Its program fails, and the user is told no more than that."]  # 13
+
+
 def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missing(tmp_path):
     """What a person approves is read here: a purpose, a read or an argument that is cut away would be approved unseen."""
     kept = {"job_to_look_for": "job_id", "first_data_set_to_compare": "mvs_dataset", "second_data_set_to_compare": "mvs_dataset",
