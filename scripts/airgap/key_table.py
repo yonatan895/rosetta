@@ -919,6 +919,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="derived",
     ),
     OperatorKey(
+        "OPENWEBUI_REFERENCES_ENABLED", _SEC_OWUI, "bool", False,
+        "Numbers in an answer are small links to their excerpts, and one section at the end lists the sources by document (docs/agent.md#references-by-source).",
+        _EX_MAP - {"task_bridge"}, helm_path="openwebui.referencesBySource",
+        lifecycle="rollout", exit_evidence="readers who used both forms say which one they want: graduate to the default or retire the key",
+        review_by="2027-03-01",
+    ),
+    OperatorKey(
         "OPENWEBUI_STORAGE_SIZE", _SEC_OWUI, "str", "10Gi",
         "RWO PVC size for rag-openwebui-data (Mi/Gi/Ti).",
         _EX_MAP, helm_path="openwebui.storageSize",

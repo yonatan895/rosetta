@@ -5187,3 +5187,10 @@ Nothing is removed from the extension surface.
 - `new` writes the new `GUIDE.md`. Earlier releases refuse a tool that declares this read. Other tools do not change.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 References in a chat can be grouped by their source
+
+- With `OPENWEBUI_REFERENCES_ENABLED=true` a number in an answer opens its excerpt with one click, and one section at the end lists the [references by document](agent.md#references-by-source).
+- Off by default: answers look as before, and you do nothing.
+
+Nothing is removed from the extension surface.

@@ -1930,6 +1930,15 @@ def test_openwebui_state_of_play_follows_the_agents_tunable(owui_chart):
     assert env_map(on["Deployment", "rag-agent"])["STATE_OF_PLAY_ENABLED"]["value"] == "true"
 
 
+def test_references_by_source_add_one_variable_of_the_pipe_and_nothing_else(owui_chart):
+    default = _owui(owui_chart)
+    assert _owui(owui_chart, {"openwebui": {"referencesBySource": False}}) == default
+    on = _owui(owui_chart, {"openwebui": {"referencesBySource": True}})
+    assert {name for name in on if on[name] != default[name]} == {("Deployment", "rag-openwebui")} and set(on) == set(default)
+    plain, shown = (env_map(docs["Deployment", "rag-openwebui"], "openwebui") for docs in (default, on))
+    assert shown == {**plain, "RAG_REFERENCES_BY_SOURCE": {"name": "RAG_REFERENCES_BY_SOURCE", "value": "true"}}
+
+
 def test_both_pods_reference_one_group_statement_key_only_when_it_is_named(owui_chart):
     """docs/agent.md#user-groups. Unset renders every object as before; the old key of a rotation
     may be missing, so its reference is optional and the agent's alone."""
