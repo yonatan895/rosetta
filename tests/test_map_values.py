@@ -1574,10 +1574,29 @@ def test_openwebui_ratings_refusals_write_no_values(monkeypatch, mapper_env, tmp
 
 @pytest.mark.parametrize(("raw", "want"), [("", False), ("true", True), ("no", False)])
 def test_openwebui_references_by_source_are_one_chart_value(monkeypatch, mapper_env, tmp_path, raw, want):
-    _owui_env(monkeypatch, tmp_path, OPENWEBUI_REFERENCES_ENABLED=raw)
+    _owui_env(monkeypatch, tmp_path, OPENWEBUI_REFERENCES_ENABLED=raw, ANSWER_EXCERPT_NUMBERS_ENABLED=str(want).lower())
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     assert load_values(out)["openwebui"].get("referencesBySource") is want
+
+
+@pytest.mark.parametrize(("settings", "fix"), [
+    ([], "Set ANSWER_EXCERPT_NUMBERS_ENABLED=true,"),
+    (["true", "true"], ""),
+    (["true", "false", ""], "Set evidence.excerpt_numbers: true for m1, m2 in the models file,"),
+])
+def test_openwebui_references_need_the_excerpt_numbers_of_every_served_model(tmp_path, settings, fix):
+    from scripts.airgap import model_config, tunables
+
+    key = "ANSWER_EXCERPT_NUMBERS_ENABLED"
+    models = [{"id": f"m{n}", "settings": {key: raw} if raw else {}} for n, raw in enumerate(settings)]
+    file = {"keys": [key], "models": models, "disabled": [{"id": "resting", "settings": {}}]}
+    values = {**OWUI_ON, "OPENWEBUI_REFERENCES_ENABLED": "true"}
+    values |= {key: settings[0], tunables.MODELS_ENV: json.dumps(file)} if settings else {}
+    for now in (values, {**values, "OPENWEBUI_REFERENCES_ENABLED": "false"}, {**values, "OPENWEBUI_ENABLED": "false"}):
+        said = [text for text in model_config.refusals(now, *model_config.OPENWEBUI_CHECKS) if "REFERENCES" in text]
+        assert len(said) == (now is values and bool(fix))
+        assert all(f"{key}=true" in text and fix in text and text.endswith("or keep OPENWEBUI_REFERENCES_ENABLED=false") for text in said)
 
 
 def test_openwebui_allow_list_proxy_image_is_rendered_with_its_verified_digest(monkeypatch, mapper_env, tmp_path):

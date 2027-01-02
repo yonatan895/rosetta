@@ -9,6 +9,7 @@ models:
     images:
       enabled: true
     compact_at: 200000
+    evidence: {excerpt_numbers: true}
   small:
     label: Small window
     model: reasoner-small
@@ -16,6 +17,7 @@ models:
     tools: [manuals_search]
     modes: [research]
     compact_at: 100000
+    evidence: {excerpt_numbers: true}
 levels:
   low: {model: small}
 menu:

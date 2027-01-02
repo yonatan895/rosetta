@@ -920,7 +920,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "OPENWEBUI_REFERENCES_ENABLED", _SEC_OWUI, "bool", False,
-        "Numbers in an answer are small links to their excerpts, and one section at the end lists the sources by document (docs/agent.md#references-by-source).",
+        "Numbers in an answer are small links to their excerpts, and one section at the end lists the sources by document (docs/agent.md#references-by-source). Needs ANSWER_EXCERPT_NUMBERS_ENABLED=true.",
         _EX_MAP - {"task_bridge"}, helm_path="openwebui.referencesBySource",
         lifecycle="rollout", exit_evidence="readers who used both forms say which one they want: graduate to the default or retire the key",
         review_by="2027-03-01",
