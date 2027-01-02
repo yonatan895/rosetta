@@ -5173,3 +5173,10 @@ Nothing is removed from the extension surface.
 - `GUIDE.md` now says which systems a tool may read and when guessed names are no longer sent. `new` writes it again.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 Two searches over whole jobs, off until you name the job end
+
+- Rosetta can list the runs of a job, and the jobs that ended badly and how often ([what they count](team-tools.md#splunk-whole-jobs)).
+- To turn them on, give `TOOL_RESEARCH_SPLUNK_SMF30` `job_number` and `job_end_value=5`, and `started` and `bad_code_from` if you like. Deploy, and run the site probe. Otherwise you do nothing.
+
+Nothing is removed from the extension surface.
