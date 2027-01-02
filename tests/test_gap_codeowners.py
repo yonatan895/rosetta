@@ -33,7 +33,7 @@ APPROVERS = ['@first.approver', '@second_approver-2']
 # and signing files are the bundle and kit signers, plus the generator the
 # hygiene job runs.
 GAP_GATES = {'.gitlab-ci.yml', '.gitlab/CODEOWNERS', 'scripts/check_junit_clean.py',
-             'scripts/gitlab_setup.sh', 'scripts/gate_l1.py',
+             'scripts/gitlab_setup.sh', 'scripts/gitlab_processes.py', 'scripts/gate_l1.py',
              'scripts/tools/devkit-pin.txt', 'scripts/airgap/pack.sh', 'scripts/devkit/pack.sh',
              'scripts/gap_codeowners.py',
              # The named witnesses the agent-probes gate requires live in this file.

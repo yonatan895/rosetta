@@ -5194,3 +5194,11 @@ Nothing is removed from the extension surface.
 - Off by default: answers look as before, and you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 The GitLab test jobs use the CPU they have
+
+- A `test` job of GitLab runs one test process for each whole CPU of its limit, at most four, instead of one; `hazards` likewise. Give these jobs two CPUs and 3 GiB, or four and 5 GiB ([what is slow](runbooks/gitlab-pipeline.md#7-the-tests-take-long)).
+- `CI_TEST_PROCESSES` sets another number.
+- After the import run `python3 -I scripts/gap_codeowners.py refresh` and commit: one more script is protected.
+
+Nothing is removed from the extension surface.

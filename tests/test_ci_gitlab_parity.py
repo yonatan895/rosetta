@@ -8,7 +8,6 @@ import ast
 import copy
 import functools
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -21,11 +20,10 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from types import SimpleNamespace
 
 import pytest
 import yaml
-from scripts import check_junit_clean
+from scripts import check_junit_clean, gitlab_processes, unit_evidence
 from scripts.acceptance_evidence import LANE_WITNESSES, PRODUCERS
 from scripts.ci_evidence import junit_bytes
 from scripts.gitlab_lanes import (
@@ -37,9 +35,7 @@ from scripts.gitlab_lanes import (
     selected_jobs,
 )
 from scripts.review_tooling import ALL_KNOWN_LANES, classify_paths, required_lanes
-from scripts.unit_evidence import select_nodes
 
-from tests import ci_shard
 from tests.helpers_posix_shells import fork_window_proofs, posix_shells
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,19 +52,15 @@ SETUP_JOBS = {'setup': ['sh scripts/gitlab_setup.sh check'], 'setup-services': [
 # They stay short but may wait for the first pull of the kit image on a node.
 SETUP_TIMEOUT = 20
 UNIT_SHARDS = 4
-# The unit lane's only selection options. Plugin loading mirrors scripts/unit_evidence.py
-# run_shard: autoloading off, AnyIO and the shard plugin explicit, ambient options refused.
-UNIT_PLUGIN_ARGS = ['-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard']
-UNIT_SHARD_ARGS = [*UNIT_PLUGIN_ARGS, '--unit-shard=$CI_NODE_INDEX', '--unit-shards=$CI_NODE_TOTAL',
-                   '--unit-durations=tests/unit-durations.json']
-AUTOLOAD_OFF = 'export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1'
+# The unit lane is GitHub's shard runner (scripts/unit_evidence.py), which owns the selection, the plugins, the layout
+# and the proof that every test ran once. Only the number of processes belongs to the site.
+UNIT_LINE = 'python scripts/gitlab_processes.py unit "$CI_NODE_INDEX" "$CI_NODE_TOTAL" unit-junit.xml'
+HAZARD_WORKERS = 'WORKERS="$(python scripts/gitlab_processes.py)"'
 # Each GitHub unit shard checks the suite ceiling, with its own times; GitLab's first test job checks the record.
 CEILING_LINE = 'if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi'
 # One job of each pipeline runs the agents VM's process models: chosen on a merge request, always elsewhere.
 MODELS_LINE = ('if [ "$CI_NODE_INDEX" = 3 ]; then python scripts/agent_models.py run'
                ' --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"; fi')
-# The plugin set GitHub's native unit evidence must record (scripts/unit_evidence.py).
-GITHUB_UNIT_PLUGINS = ['_pytest', 'anyio.pytest_plugin', 'tests/ci_shard.py', 'tests/conftest.py']
 # Job timeouts: each job's GitHub counterpart (workflow, job). A GitLab timeout
 # may not exceed that job's timeout-minutes times the parallelism GitLab lacks.
 TIMEOUT_COUNTERPARTS = {'select': ('ci.yml', 'select'), 'hygiene': ('agent-context.yml', 'check-context'),
@@ -128,7 +120,7 @@ def service_default_problems(text, pins=None):
 
 # The jobs whose pytest a project variable could narrow, and the step each refuses it before.
 AMBIENT_REFUSAL = 'sh scripts/gitlab_setup.sh pytest-options'
-AMBIENT_JOBS = {'test': 'python -m pytest ', 'load': 'export PYTEST_ADDOPTS=', 'agent-probes': 'python -m pytest '}
+AMBIENT_JOBS = {'test': UNIT_LINE, 'load': 'export PYTEST_ADDOPTS=', 'agent-probes': 'python -m pytest '}
 # The five probes GitHub's acceptance requires by name; scripts/acceptance_evidence.py owns the list.
 PROBE_WITNESSES = (
     'test_live_agent_contract_and_fresh_trace', 'test_live_agent_fixed_overlong_envelope',
@@ -153,12 +145,6 @@ LANES_TRIGGER = {'include': [{'artifact': 'lanes.yml', 'job': 'select'}], 'strat
 # Integration-marked files that drive a local Docker daemon; the offline GitLab
 # runner only has the Qdrant job service, so the sim lane omits them.
 DOCKER_ONLY_SIM_FILES = {'tests/test_qdrant_auth.py', 'tests/test_openwebui_proxy_nginx.py'}
-# Selection-narrowing or evidence-changing pytest options: the unit lane must
-# run the complete eligible suite exactly as pyproject defines it (sharding
-# aside, see UNIT_SHARD_ARGS).
-NARROWING_FLAGS = ('-k', '-m', '-o', '-p', '--ignore', '--ignore-glob', '--deselect', '--lf',
-                   '--ff', '--co', '--collect-only', '--unit-shard', '--unit-shards', '--unit-durations',
-                   '--pyargs', '--continue-on-collection-errors')
 MASKS = (r'\|\|\s*(true|:|exit\s+0)\b', r';\s*(true|:)\s*$', r'\bset\s+\+e\b', r'\bexit\s+0\b')
 # Jobs run on the pinned dev workspace image (ADR-0009 section 8) and use its environment,
 # Task and Helm instead of wheels and archives.
@@ -541,11 +527,11 @@ def violations(doc):
     for name in ('test', 'sim', 'agent-probes'):
         job = all_jobs[name]
         body = lines(job)
-        command = pytest_line(job)
+        command = pytest_line(job) if name != 'test' else UNIT_LINE if body.count(UNIT_LINE) == 1 else None
         if command is None:
-            found.append(f'{name}: exactly one pytest command required')
+            found.append(f'{name}: exactly one pytest command, or the unit runner, required')
             continue
-        report = re.search(r'--junitxml=(\S+)', command)
+        report = re.search(r'([\w-]+-junit\.xml)', command)
         gate = [i for i, s in enumerate(body) if s.startswith('python scripts/check_junit_clean.py ')]
         if not report or len(gate) != 1 or body[gate[0]].split()[-1] != report.group(1) \
                 or gate[0] <= body.index(command):
@@ -558,18 +544,11 @@ def violations(doc):
             found.append('sim: skip reasons must be reported')
     found += timeout_violations(doc)
     found += plugin_violations(doc)
-    unit = shlex.split(pytest_line(all_jobs['test']) or '')
-    unit = unit[3:] if unit[:3] == ['python', '-m', 'pytest'] else unit[1:]
-    shard_args = [t for t in unit if t in UNIT_PLUGIN_ARGS or t.startswith('--unit-')]
-    if shard_args != UNIT_SHARD_ARGS or all_jobs['test'].get('parallel') != UNIT_SHARDS:
-        found.append(f'test: must run shard $CI_NODE_INDEX of parallel: {UNIT_SHARDS} with the GitHub layout')
+    if all_jobs['test'].get('parallel') != UNIT_SHARDS:
+        found.append(f'test: must run as parallel: {UNIT_SHARDS}, the GitHub layout')
     github_unit = github_step('unit', '--unit-shards=')['run']
     if '--unit-durations tests/unit-durations.json' not in github_unit:
         found.append('test: GitHub no longer balances shards with tests/unit-durations.json')
-    rest = [t for t in unit if t not in shard_args]
-    test_flags = [t for t in rest if any(t == f or t.startswith(f + '=') for f in NARROWING_FLAGS)]
-    if test_flags:
-        found.append(f'test: selection narrowed by {test_flags}')
     ceiling = [s for s in lines(all_jobs['test']) if 'suite_ceiling.py' in s]
     github_ceiling = [s for s in GITHUB['jobs']['unit']['steps'] if 'suite_ceiling.py' in s.get('run', '')]
     if ceiling != [CEILING_LINE] or len(github_ceiling) != 1 or ' check ' not in github_ceiling[0]['run']:
@@ -600,6 +579,8 @@ def violations(doc):
     haz = '\n'.join(lines(all_jobs['hazards']))
     if 'qa:hazards' not in haz or 'qa:hazards' not in github_step('hazards', 'qa:hazards')['run']:
         found.append('hazards: catalogue not run')
+    if HAZARD_WORKERS not in haz:
+        found.append('hazards: must run as many pairs at a time as the job runs processes')
     found += service_violations(doc)
     found += load_violations(doc)
     found += probe_violations(doc)
@@ -788,12 +769,12 @@ def timeout_ceiling(name, doc):
     github = WORKFLOWS[workflow]['jobs'][counterpart]
     runs = '\n'.join(step.get('run', '') for step in github['steps'])
     gitlab = '\n'.join(lines(jobs(doc)[name]))
-    if name == 'test':  # GitHub's matrix shards, each of several processes, against GitLab's parallel jobs of one
+    if name == 'test':  # GitHub's matrix shards, each of several processes, against GitLab's jobs of at least one
         processes = int(re.search(r'--unit-processes (\d+)', runs).group(1))
         factor = len(github['strategy']['matrix']['shard']) * processes / jobs(doc)[name].get('parallel', 1)
     elif name == 'sim':  # sim_parallel.py processes against one serial pytest
         factor = int(re.search(r'sim_parallel\.py --shards (\d+)', runs).group(1))
-    elif name == 'hazards':  # qa:hazards workers (Task default 1)
+    elif name == 'hazards':  # qa:hazards workers (GitLab: at least 1)
         worker = re.search(r'\bWORKERS=(\d+)', gitlab)
         factor = int(re.search(r'\bWORKERS=(\d+)', runs).group(1)) / (int(worker.group(1)) if worker else 1)
     else:
@@ -825,18 +806,11 @@ def timeout_violations(doc):
 
 
 def plugin_violations(doc):
-    """The unit lane loads exactly GitHub's producer plugins; sim autoloads as GitHub's sim does.
+    """Sim autoloads as GitHub's sim does; the unit lane's plugins belong to the runner both share.
 
     No pytest option reaches a lane from outside its script: the three jobs a project variable could
     narrow refuse it before they run, and no job or global variable is a pytest one."""
     found = []
-    body = lines(jobs(doc)['test'])
-    command = pytest_line(jobs(doc)['test'])
-    unit = shlex.split(command or '')
-    if AUTOLOAD_OFF not in body or command is None or body.index(AUTOLOAD_OFF) > body.index(command):
-        found.append(f'test: plugins autoload; GitHub\'s unit producer runs with them off ({AUTOLOAD_OFF})')
-    if [t for t in unit if t in UNIT_PLUGIN_ARGS] != UNIT_PLUGIN_ARGS:
-        found.append(f'test: must load exactly {" ".join(UNIT_PLUGIN_ARGS)}, as GitHub\'s unit producer does')
     for name, guarded in AMBIENT_JOBS.items():
         steps = lines(jobs(doc)[name])
         ambient = [i for i, s in enumerate(steps) if s == AMBIENT_REFUSAL]
@@ -968,9 +942,6 @@ def extend(job, prefix, suffix):
     job['script'][index] += suffix
 
 
-UNIT_LINE = pytest_line(GITLAB['test'])
-
-
 def workflow_rule(doc, needle):
     return next(r for r in doc['workflow']['rules'] if r['if'] == needle)
 
@@ -1001,12 +972,11 @@ NEGATIVE_CONTROLS = {
     'unit selection narrowed by -k': lambda d: set_unit_line(d, UNIT_LINE + ' -k "not slow"'),
     'unit not sharded': lambda d: d['test'].pop('parallel'),
     'unit sharded into 8 jobs': lambda d: d['test'].update(parallel=8),
-    'every shard runs shard 1': lambda d: set_unit_line(
-        d, UNIT_LINE.replace('--unit-shard="$CI_NODE_INDEX"', '--unit-shard=1')),
-    'shard plugin not loaded': lambda d: set_unit_line(d, UNIT_LINE.replace('-p tests.ci_shard ', '')),
-    'round-robin instead of the durations layout': lambda d: set_unit_line(
-        d, UNIT_LINE.replace(' --unit-durations=tests/unit-durations.json', '')),
-    'extra plugin in the unit lane': lambda d: set_unit_line(d, UNIT_LINE + ' -p no:randomly'),
+    'every shard runs shard 1': lambda d: set_unit_line(d, UNIT_LINE.replace('"$CI_NODE_INDEX"', '1')),
+    'unit tests outside the shared runner': lambda d: set_unit_line(
+        d, 'python -m pytest -q --junitxml=unit-junit.xml'),
+    'hazards one pair at a time': lambda d: d['hazards']['script'].append(
+        d['hazards']['script'].pop().replace(' ' + HAZARD_WORKERS, '')),
     'suite ceiling not checked': lambda d: d['test']['script'].remove(CEILING_LINE),
     'process models not run': lambda d: d['test']['script'].remove(MODELS_LINE),
     'doctor removed': lambda d: d['test']['script'].remove(
@@ -1258,12 +1228,6 @@ TIMEOUT_CONTROLS = {
     'agent-probes timeout above the GitHub job': lambda d: d['agent-probes'].update(timeout='16m'),
 }
 PLUGIN_CONTROLS = {
-    'unit plugins autoload': lambda d: d['test']['script'].remove(AUTOLOAD_OFF),
-    'unit autoload disabled only by a YAML variable': lambda d: (
-        d['test']['script'].remove(AUTOLOAD_OFF), d['test']['variables'].update(PYTEST_DISABLE_PLUGIN_AUTOLOAD='1')),
-    'unit autoload disabled after pytest': lambda d: d['test']['script'].append(
-        d['test']['script'].pop(d['test']['script'].index(AUTOLOAD_OFF))),
-    'AnyIO plugin not loaded': lambda d: set_unit_line(d, UNIT_LINE.replace('-p anyio.pytest_plugin ', '')),
     'ambient pytest options accepted': lambda d: d['test']['script'].remove(AMBIENT_REFUSAL),
     'sim plugin loading differs from GitHub': lambda d: d['sim']['variables'].update(
         PYTEST_DISABLE_PLUGIN_AUTOLOAD='1'),
@@ -1295,7 +1259,8 @@ def test_static_rules_reject_each_weakened_definition(name):
 def test_timeouts_are_the_scaled_github_ceilings():
     # Independent expectation: GitHub's timeout-minutes (select 5, check-context 5,
     # lint 10, unit 20 over 4 shards of 4 processes, hazards 10 with 4 workers, sim 20 over 3
-    # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
+    # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, and the fewest workers
+    # and processes a job can have: 1.
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
         'select': 5, 'hygiene': 5, 'lint': 10, 'test': 80, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
         'load': 20, 'agent-probes': 15}
@@ -1304,6 +1269,8 @@ def test_timeouts_are_the_scaled_github_ceilings():
     assert {n: resolve(GITLAB, n)['timeout'] for n in TIMEOUT_COUNTERPARTS} == {
         'select': '5m', 'hygiene': '5m', 'lint': '10m', 'test': '30m', 'hazards': '40m', 'sim': '40m',
         'gate-l1': '15m', 'load': '20m', 'agent-probes': '15m'}
+    # The runner prints its processes' logs when it ends them: that must come before GitLab ends the job.
+    assert gitlab_processes.LIMIT_S <= (30 - 3) * 60
 
 
 # ---- behavior: execute the real job scripts with stub tools -----------------
@@ -1313,6 +1280,9 @@ if [ "$1" = -m ] && [ "$2" = pytest ]; then shift 2; exec pytest "$@"; fi
 printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
   *check_junit_clean*) exec "$REAL_PYTHON" "$@" ;;
+  *gitlab_processes.py\\ unit\\ *)
+    if [ "${JUNIT_KIND:-clean}" != none ]; then printf '%s' "$JUNIT_BODY" > "$5"; fi
+    exit "${PYTEST_STATUS:-0}" ;;
   *fetch_bm25*) exit "${BM25_STATUS:-0}" ;;
   *agent_doctor*) exit "${DOCTOR_STATUS:-0}" ;;
   *gate_l1*) exit "${GATE_STATUS:-0}" ;;
@@ -1389,7 +1359,6 @@ def stage(tmp_path):
             'if [ -n "$FAIL_ON" ]; then case "$(basename "$0") $*" in "$FAIL_ON"*) exit 1;; esac; fi\n')
     (bin_dir / 'pytest').write_text(
         '#!/bin/sh\nprintf \'pytest %s\\n\' "$*" >> "$STUB_LOG"\n'
-        'printf \'pytest-env autoload=%s\\n\' "${PYTEST_DISABLE_PLUGIN_AUTOLOAD-unset}" >> "$STUB_LOG"\n'
         'for a in "$@"; do case "$a" in --junitxml=*) out="${a#--junitxml=}";; esac; done\n'
         'if [ "${JUNIT_KIND:-clean}" != none ]; then printf \'%s\' "$JUNIT_BODY" > "$out"; fi\n'
         'exit "${PYTEST_STATUS:-0}"\n')
@@ -1916,6 +1885,7 @@ def test_the_probe_selector_paths_are_read_from_the_github_workflow(tmp_path):
     ({'required_lanes': ['context_check', 'new_lane'], 'changed_paths': ['a.py']}, REQUIRED_JOBS),
     ({'required_lanes': [], 'changed_paths': ['scripts/check_junit_clean.py']}, REQUIRED_JOBS),
     ({'required_lanes': [], 'changed_paths': ['scripts/gitlab_setup.sh']}, REQUIRED_JOBS),
+    ({'required_lanes': [], 'changed_paths': ['scripts/gitlab_processes.py']}, REQUIRED_JOBS),
     ({'required_lanes': ['eval_retrieval'], 'changed_paths': ['a.py']}, {'hygiene', 'gate-l1'}),
     ({'required_lanes': ['load', 'agent_probes', 'ha'], 'changed_paths': ['a.py']},
      {'hygiene', 'load', 'agent-probes'}),
@@ -1959,202 +1929,86 @@ def test_each_parallel_job_runs_its_own_shard_of_four(tmp_path, shell):
     proc, log = run_job(tmp_path, 'test', start='rm -f unit-junit.xml', shell=shell, JUNIT_BODY=JUNIT['clean'],
                         CI_NODE_INDEX=index, CI_NODE_TOTAL=str(UNIT_SHARDS))
     assert proc.returncode == 0, proc.stderr
-    argv = shlex.split(next(l for l in log.splitlines() if l.startswith('pytest ')))
-    assert [a for a in argv if a.startswith('--unit-')] == [
-        f'--unit-shard={index}', '--unit-shards=4', '--unit-durations=tests/unit-durations.json']
+    assert f'scripts/gitlab_processes.py unit {index} 4 unit-junit.xml' in log.splitlines()
 
 
-def unit_steps(line):
-    """The test job's steps from its ambient-option refusal through pytest, with `line` as the pytest command."""
-    body = lines(GITLAB['test'])
-    start = body.index(AMBIENT_REFUSAL)
-    return '\n'.join([*body[start:body.index(UNIT_LINE)], line])
+@pytest.mark.parametrize('asked, cpu, memory, number', [
+    (None, '100000 100000', '5368709120', 1),
+    (None, '200000 100000', '5368709120', 2),
+    (None, '150000 100000', '5368709120', 1),
+    (None, '50000 100000', 'max', 1),
+    (None, '6400000 100000', 'max', 4),
+    (None, '400000 100000', '3221225472', 2),
+    (None, '200000 100000', '2147483648', 1),
+    (None, '400000 100000', '268435456', 1),
+    (None, 'max 100000', 'max', 1),
+    (None, None, None, 1),
+    ('3', '100000 100000', '268435456', 3),
+    ('0', '200000 100000', 'max', None),
+    ('two', '200000 100000', 'max', None),
+], ids=['1 CPU', '2 CPU', 'a part of a CPU', 'half a CPU', 'many CPU', 'memory for two', 'memory for one', 'little memory', 'no limit',
+        'no cgroup files', 'the variable wins', 'zero', 'not a number'])
+def test_a_job_runs_as_many_processes_as_its_limits_hold_or_its_variable_says(
+        tmp_path, monkeypatch, capsys, asked, cpu, memory, number):
+    monkeypatch.setattr(gitlab_processes, 'CGROUP', tmp_path)
+    monkeypatch.delenv('CI_TEST_PROCESSES', raising=False)
+    if asked is not None:
+        monkeypatch.setenv('CI_TEST_PROCESSES', asked)
+    for name, text in (('cpu.max', cpu), ('memory.max', memory)):
+        if text is not None:
+            (tmp_path / name).write_text(text + '\n')
+    status = gitlab_processes.main([])
+    out, err = capsys.readouterr()
+    assert (status, out) == ((0, f'{number}\n') if number else (2, ''))
+    assert number or 'CI_TEST_PROCESSES' in err
 
 
-def test_a_job_without_parallel_variables_cannot_pass_as_a_shard(tmp_path):
-    # Without GitLab's parallel variables the shard options are empty; the real plugin refuses them.
-    unset = UNIT_LINE.replace('$CI_NODE_INDEX', '').replace('$CI_NODE_TOTAL', '')
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTEST_', 'CI_NODE_'))}
-    proc = shell_run(tmp_path, 'bash', unit_steps(unset.replace('--junitxml=unit-junit.xml', '--collect-only')),
-                     {**env, 'PATH': f'{python_on_path(tmp_path)}:{os.environ["PATH"]}'}, ROOT)
-    assert proc.returncode == 4 and 'unit-shard' in proc.stderr, proc.stdout + proc.stderr
+# Each fault of a run, as a conftest.py. The first two end every pytest process with exit code 0.
+RUN_FAULTS = {
+    'a test left out': "def pytest_runtest_protocol(item):\n    return True if item.name == 'test_2' else None\n",
+    'a test run twice': (
+        "from _pytest.runner import runtestprotocol\n\n\ndef pytest_runtest_protocol(item):\n"
+        "    if item.name == 'test_2':\n        runtestprotocol(item, nextitem=item)\n"),
+    'a killed process': (
+        "import os\n\n\ndef pytest_runtest_call(item):\n    if item.name == 'test_2':\n        os.kill(os.getpid(), 9)\n"),
+    'none': '',
+}
 
 
-UNIT_PROBE = """import inspect
-import json
-import os
-import sysconfig
-from pathlib import Path
-
-import pytest
-
-collected, received, files = {}, [], []
-read = os.environ.get('PROBE_READS', '').split()
-
-
-class Unread(pytest.File):
-    def collect(self):
-        return []
-
-
-def pytest_pycollect_makemodule(module_path, parent):
-    # Every file the collection reaches is named; with PROBE_READS set, only those are imported.
-    files.append(str(module_path.relative_to(parent.config.rootpath)))
-    if read and files[-1] not in read:
-        return Unread.from_parent(parent, path=module_path)
+@pytest.mark.parametrize('fault', RUN_FAULTS)
+def test_the_unit_runner_passes_only_when_every_test_of_the_shard_ran_once(tmp_path, fault):
+    # The runner itself in a small checkout, in two processes, without any variable of GitHub.
+    for name in (*unit_evidence.INPUTS, 'scripts/gitlab_processes.py'):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, tmp_path / name)
+    for name, text in {'scripts/__init__.py': '', 'tests/__init__.py': '', 'tests/conftest.py': RUN_FAULTS[fault],
+                       'tests/unit-durations.json': '{"schema_version": 1, "default_ms": 5, "ms": {}}',
+                       'tests/test_it.py': ''.join(f'def test_{n}():\n    pass\n\n\n' for n in range(8))}.items():
+        (tmp_path / name).write_text(text)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTEST_', 'CI_', 'GITHUB_'))}
+    proc = subprocess.run([sys.executable, 'scripts/gitlab_processes.py', 'unit', '1', '2', 'report.xml'], cwd=tmp_path,
+                          env={**env, 'CI_TEST_PROCESSES': '2'}, capture_output=True, text=True, check=False)
+    assert proc.returncode == (fault != 'none'), proc.stdout + proc.stderr
+    if fault == 'none':  # the shard by the one rule, out of the two processes' reports
+        ran = [case.get('name') for case in ET.parse(tmp_path / 'report.xml').iter('testcase')]
+        assert sorted(ran) == ['test_0', 'test_2', 'test_4', 'test_6']
 
 
-def classify(name, path, root, site_dirs):
-    # The names tests/ci_shard.py records for GitHub's native unit evidence. A module
-    # installed in this interpreter's site-packages is named, even when the environment
-    # sits inside the checkout; any other module under the rootdir is reported
-    # by its relative path, so one that loads only from the checkout stays visible.
-    if name == '_pytest' or name.startswith('_pytest.'):
-        return '_pytest'
-    if path:
-        resolved = Path(path).resolve()
-        if any(resolved.is_relative_to(site) for site in site_dirs):
-            return name
-        if resolved.is_relative_to(root):
-            return str(resolved.relative_to(root))
-    return name
+def test_a_job_without_parallel_variables_cannot_pass_as_a_shard(capsys):
+    with pytest.raises(SystemExit) as refused:
+        gitlab_processes.main(['unit', '', '', 'unit-junit.xml'])
+    assert refused.value.code == 2 and 'invalid' in capsys.readouterr().err
 
 
-def pytest_itemcollected(item):
-    collected[item.nodeid] = item.get_closest_marker('integration') is not None
-
-
-@pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(items):
-    # Loaded before the shard plugin, whose hook is trylast too: these are the tests it receives.
-    received[:] = [item.nodeid for item in items]
-
-
-def pytest_collection_finish(session):
-    root = Path(str(session.config.rootpath)).resolve()
-    site_dirs = {Path(sysconfig.get_path(key)).resolve() for key in ('purelib', 'platlib')}
-    seen = set()
-    for _name, plugin in session.config.pluginmanager.list_name_plugin():
-        if plugin is None:
-            continue
-        module = plugin if inspect.ismodule(plugin) else inspect.getmodule(
-            plugin if inspect.isclass(plugin) else type(plugin))
-        name = getattr(module, '__name__', '')
-        if name == __name__:
-            continue
-        seen.add(classify(name, getattr(module, '__file__', None), root, site_dirs))
-    record = {'plugins': sorted(seen), 'files': files, 'collected': collected, 'received': received,
-              'kept': [item.nodeid for item in session.items]}
-    with open(os.environ['PROBE_OUT'], 'w', encoding='utf-8') as handle:
-        json.dump(record, handle)
-"""
-
-
-def test_the_plugin_probe_names_installed_modules_and_reports_checkout_modules_by_path(tmp_path):
-    # An environment inside the checkout (a worktree's .venv) still installs
-    # AnyIO, so it is named as on GitHub; a module that loads only because it sits
-    # under the checkout (an editable install, a shadow) is still reported by path.
-    (tmp_path / 'unit_probe.py').write_text(UNIT_PROBE)
-    spec = importlib.util.spec_from_file_location('unit_probe', tmp_path / 'unit_probe.py')
-    probe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(probe)
-    root = (tmp_path / 'checkout').resolve()
-    site = root / '.venv/lib/python3.14/site-packages'
-    outside = (tmp_path / 'elsewhere/lib/python3.14/site-packages').resolve()
-    cases = {
-        ('anyio.pytest_plugin', site / 'anyio/pytest_plugin.py'): 'anyio.pytest_plugin',
-        ('anyio.pytest_plugin', outside / 'anyio/pytest_plugin.py'): 'anyio.pytest_plugin',
-        ('anyio.pytest_plugin', root / 'anyio/pytest_plugin.py'): 'anyio/pytest_plugin.py',
-        ('extra.plugin', root / 'src/extra/plugin.py'): 'src/extra/plugin.py',
-        ('tests.conftest', root / 'tests/conftest.py'): 'tests/conftest.py',
-        ('_pytest.terminal', site / '_pytest/terminal.py'): '_pytest',
-        ('builtin_plugin', None): 'builtin_plugin',
-    }
-    for (name, path), expected in cases.items():
-        assert probe.classify(name, path and str(path), root, {site, outside}) == expected, (name, path)
-
-
-def collect_as_the_unit_job(tmp_path, *more, line=UNIT_LINE, steps=unit_steps, reads=()):
-    """Collect with the test job's own steps, as the last of the four shards, with the probe loaded first.
-    `more` are further arguments, `line` and `steps` a mutation of the job, `reads` the files it imports."""
-    (tmp_path / 'unit_probe.py').write_text(UNIT_PROBE)
-    line = line.replace('python -m pytest -q', 'python -m pytest -q -p unit_probe').replace(
-        '--junitxml=unit-junit.xml', ' '.join(('--collect-only -p no:cacheprovider', *more)))
-    clean = {k: v for k, v in os.environ.items() if not k.startswith(('PYTEST_', 'CI_NODE_'))}
-    out = tmp_path / 'probe.json'
-    proc = shell_run(tmp_path, 'bash', steps(line), {
-        **clean, 'PATH': f'{python_on_path(tmp_path)}:{os.environ["PATH"]}', 'PYTHONPATH': str(tmp_path),
-        'PROBE_OUT': str(out), 'PROBE_READS': ' '.join(reads), 'CI_NODE_INDEX': str(UNIT_SHARDS),
-        'CI_NODE_TOTAL': str(UNIT_SHARDS)}, ROOT)
-    return proc, json.loads(out.read_text()) if out.exists() else None
-
-
-def test_four_shards_are_a_disjoint_complete_partition_collected_with_only_the_github_plugins(tmp_path):
-    # One of the four jobs collects the suite for real. It reaches every file and reads the tests of two:
-    # one of them holds integration tests too.
-    reads = ['tests/test_ci_lifecycle.py', 'tests/test_qdrant_auth.py']
-    proc, seen = collect_as_the_unit_job(tmp_path, reads=reads)
-    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
-    assert f"record['plugins'] == {GITHUB_UNIT_PLUGINS!r}" in (ROOT / 'scripts/unit_evidence.py').read_text()
-    assert seen['plugins'] == GITHUB_UNIT_PLUGINS
-    # Every test file is collected, and every test but the integration ones reaches the shard plugin.
-    texts = {str(path.relative_to(ROOT)): path.read_text() for path in (ROOT / 'tests').rglob('test_*.py')}
-    assert sorted(seen['files']) == sorted(texts)
-    assert [name for name, text in texts.items() if re.search(r'(?m)^pytest_plugins\b', text)] == []
-    assert sorted({node.split('::')[0] for node in seen['collected']}) == reads
-    full = seen['received']
-    assert sorted(full) == sorted(node for node, integration in seen['collected'].items() if not integration)
-    assert UNIT_SHARDS < len(full) < len(seen['collected'])
-    # The other three jobs give the shard plugin the same tests: its own hook, asked for each shard.
-    shards, durations = [], 'tests/unit-durations.json'
-    for index in range(1, UNIT_SHARDS + 1):
-        options = {'--unit-shard': index, '--unit-shards': UNIT_SHARDS, '--unit-evidence': None,
-                   '--unit-part': 1, '--unit-parts': 1, '--unit-durations': durations}
-        items = [SimpleNamespace(nodeid=node) for node in full]
-        ci_shard.pytest_collection_modifyitems(SimpleNamespace(
-            getoption=options.__getitem__, rootpath=ROOT, hook=SimpleNamespace(pytest_deselected=lambda items: None)),
-            items)
-        shards.append([item.nodeid for item in items])
-    assert shards[-1] == seen['kept']  # as the job itself kept them
-    assert all(shards)
-    assert sorted(node for shard in shards for node in shard) == sorted(full)  # disjoint and complete
-    for index, shard in enumerate(shards, start=1):  # the layout GitHub's producer computes for 4
-        assert sorted(shard) == select_nodes(full, index, UNIT_SHARDS, (ROOT / durations).read_text(encoding='utf-8'))
-    given = {}
-    ci_shard.pytest_addoption(SimpleNamespace(addoption=lambda name, **how: given.update({name: how})))
-    with pytest.raises(ValueError):  # a job whose number did not come runs no shard
-        given['--unit-shard']['type']('')
-
-
-def test_a_plugin_the_unit_job_gains_or_loses_is_seen_and_autoloading_ends_it(tmp_path):
-    # Without this the exact list above could be a constant of the probe. This file stands for the suite.
-    (tmp_path / 'extra_plugin.py').write_text('')
-    extra = ['-p extra_plugin', '-p pytest_cov.plugin', '-p scripts.gitlab_lanes']  # outside, installed, inside
-    proc, seen = collect_as_the_unit_job(tmp_path, *extra, 'tests/test_ci_gitlab_parity.py',
-                                         line=UNIT_LINE.replace('-p anyio.pytest_plugin ', ''))
-    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
-    assert seen['plugins'] == sorted({*GITHUB_UNIT_PLUGINS, 'extra_plugin', 'pytest_cov.plugin',
-                                      'scripts/gitlab_lanes.py'} - {'anyio.pytest_plugin'})
-    (tmp_path / 'probe.json').unlink()
-    # The explicit AnyIO plugin collides with its autoloaded entry point: the job fails, never widens.
-    proc, seen = collect_as_the_unit_job(tmp_path, steps=lambda line: unit_steps(line).replace(AUTOLOAD_OFF + '\n', ''))
-    assert proc.returncode != 0 and seen is None and 'already registered' in proc.stdout + proc.stderr
-
-
-@pytest.mark.parametrize('ambient', [{'PYTEST_ADDOPTS': '-k nothing'}, {'PYTEST_PLUGINS': 'other.plugin'},
-                                     {'PYTEST_DISABLE_PLUGIN_AUTOLOAD': ''}], ids=['options', 'plugins', 'autoload'])
-def test_the_unit_job_refuses_ambient_pytest_options_and_keeps_autoload_off(tmp_path, shell, ambient):
-    # A project or pipeline variable outranks the YAML: the script itself refuses and exports.
+@pytest.mark.parametrize('ambient', [{'PYTEST_ADDOPTS': '-k nothing'}, {'PYTEST_PLUGINS': 'other.plugin'}],
+                         ids=['options', 'plugins'])
+def test_the_unit_job_refuses_ambient_pytest_options(tmp_path, shell, ambient):
+    # A project or pipeline variable outranks the YAML: the script itself refuses.
     proc, log = run_job(tmp_path, 'test', start='rm -f unit-junit.xml', shell=shell, JUNIT_BODY=JUNIT['clean'],
                         CI_NODE_INDEX='1', CI_NODE_TOTAL=str(UNIT_SHARDS), **ambient)
-    refused = any(ambient.get(k) for k in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS'))
-    assert (proc.returncode == 0) is not refused, proc.stdout + proc.stderr
-    assert ('pytest ' in log) is not refused
-    if refused:
-        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr
-        assert all(v not in proc.stderr for v in ambient.values())
-    else:
-        assert 'pytest-env autoload=1' in log.splitlines()
+    assert proc.returncode != 0 and 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr, proc.stdout
+    assert 'gitlab_processes.py' not in log
+    assert all(v not in proc.stderr for v in ambient.values())
 
 
 # ---- release pipelines from immutable tags and approved-registry images --------

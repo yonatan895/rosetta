@@ -886,10 +886,10 @@ class TestTaskCiConsumers(unittest.TestCase):
             tool.write_text('printf "%s\\n" "$@" > link-args\nexit "${LINK_STATUS:-0}"\n')
             # The job's own refusal of ambient pytest options, as it is.
             shutil.copy(self.root / "scripts/gitlab_setup.sh", root / "scripts/gitlab_setup.sh")
-            # One `python` stub: `python -m pytest ...` is the unit shard, any
+            # One `python` stub: gitlab_processes.py is the unit shard, any
             # other call is the prerequisite doctor.
             doctor = root / "python"
-            doctor.write_text('#!/bin/sh\nif [ "$1" = -m ]; then shift 2; printf "%s\\n" "$*" > tests-ran; exit 0; fi\n'
+            doctor.write_text('#!/bin/sh\nif [ "$1" = scripts/gitlab_processes.py ]; then shift; echo "$*" > tests-ran; exit 0; fi\n'
                               'printf "%s\\n" "$@" > doctor-args\nexit "${DOCTOR_STATUS:-0}"\n')
             doctor.chmod(0o755)
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "CI_NODE_INDEX": "2", "CI_NODE_TOTAL": "4"}
@@ -914,9 +914,7 @@ class TestTaskCiConsumers(unittest.TestCase):
                 self.assertEqual((root / "link-args").read_text(), f"--task-archive\n{archive}\n")
                 self.assertEqual((root / "tests-ran").exists(), expected == 0)
                 self.assertEqual((root / "doctor-args").exists(), link_status == 0)
-            self.assertEqual((root / "tests-ran").read_text(),
-                             "-q -p anyio.pytest_plugin -p tests.ci_shard --unit-shard=2 --unit-shards=4 "
-                             "--unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml\n")
+            self.assertEqual((root / "tests-ran").read_text(), "unit 2 4 unit-junit.xml\n")
             self.assertEqual((root / "doctor-args").read_text(),
                              f"scripts/agent_doctor.py\n--python\n{root / 'python'}\n")
             self.assertEqual(shlex.split(commands[0]),

@@ -44,6 +44,8 @@ GAP_GATES = (
     'scripts/check_junit_clean.py',
     # The tag, kit and pytest-option refusals of every GitLab pipeline.
     'scripts/gitlab_setup.sh',
+    # Runs the unit tests of every GitLab pipeline and refuses a report that is not whole.
+    'scripts/gitlab_processes.py',
     # Holds the named witnesses the agent-probes gate requires (check_junit_clean.py imports them).
     'scripts/acceptance_evidence.py',
     'scripts/gate_l1.py',

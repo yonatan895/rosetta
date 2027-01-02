@@ -48,7 +48,7 @@ NOT_RUN_LANES = ('ha', 'packaging')
 ALWAYS = ('hygiene',)
 # GitLab-only inputs: they change how the GitLab lanes run, so a change selects every lane.
 PIPELINE_INPUTS = frozenset({'.gitlab-ci.yml', 'scripts/gitlab_lanes.py', 'scripts/gitlab_setup.sh',
-                             'scripts/check_junit_clean.py'})
+                             'scripts/gitlab_processes.py', 'scripts/check_junit_clean.py'})
 CHILD_RULE = {'if': '$CI_PIPELINE_SOURCE == "parent_pipeline"'}
 # GitHub's agent-probes selector runs its job for the classifier lane or a change to its own
 # inputs. That path set has one owner, the workflow's select step: it is read, never copied.
