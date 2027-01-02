@@ -28,25 +28,26 @@ from rosetta.config import Settings, load_settings
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.logs import error_type
 from rosetta.qdrant_clients import new_async_qdrant_client
+from rosetta.retrieve.index_door import IndexDoor, Scope
 from rosetta.retrieve.name_sweep import scope_filter, sweep, sweep_name
 
 
 async def counts(
-    client: Any, settings: Settings, name: str, *, doc_id: str | None = None,
+    door: IndexDoor, settings: Settings, name: str, *, doc_id: str | None = None,
     product: str | None = None, version: str | None = None, gate: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     """(exit code, the printed object) of one sweep of the served generation."""
     gate = gate if gate is not None else ServingGate(0.0)
-    generation = await gate.generation(client, settings, extraction_rules_version(), fresh=True)
+    generation = await gate.generation(door.control(), settings, extraction_rules_version(), fresh=True)
     if not generation.servable:
         return 4, {"outcome": "not_servable"}
-    index = await phrase_index_state(client, generation.physical)
+    index = await phrase_index_state(door.control(), generation.physical)
     if index == "unreadable":
         return 4, {"outcome": "index_unreadable"}
     if index != "present":
         return 3, {"outcome": "no_phrase_index", "index": index}
     result = await sweep(
-        client, generation.physical, name, sweep_limits(settings),
+        door.passages(Scope.for_job()), generation.physical, name, sweep_limits(settings),
         scope=scope_filter(product, version, doc_id), prefixes=sweep_prefixes(settings),
     )
     return 0, {
@@ -66,7 +67,7 @@ async def _run(args: argparse.Namespace, name: str) -> tuple[int, dict[str, Any]
     settings = load_settings()
     client = new_async_qdrant_client(settings)
     try:
-        return await counts(client, settings, name, doc_id=args.doc_id,
+        return await counts(IndexDoor(client), settings, name, doc_id=args.doc_id,
                             product=args.product, version=args.version)
     finally:
         await client.close()

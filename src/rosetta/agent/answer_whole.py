@@ -30,14 +30,14 @@ import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from rosetta.agent.answer import EvidenceEntry, priced_excerpt_tokens
 from rosetta.agent.answer_expand import reading_order
-from rosetta.agent.core_ports import StoredChunkReader
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.retrieve.filters import build_scope_filter
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
 
 if TYPE_CHECKING:
@@ -60,14 +60,6 @@ IDENTITY_FIELDS = ["source_rev", "doc_id", "heading_path", "text_kind"]
 
 WholeMode = Literal["read", "fallback"]
 WholeReason = Literal["no_reader", "no_time", "timeout", "lookup_error"]
-
-
-class CountingReader(Protocol):
-    """The exact point count read whole makes before it fetches (read-only)."""
-
-    async def count(
-        self, collection_name: str, *, count_filter: models.Filter | None = None, exact: bool = True,
-    ) -> models.CountResult: ...
 
 
 @dataclass(frozen=True)
@@ -170,9 +162,8 @@ class _State:
 
 
 class _Reader:
-    def __init__(self, reader: StoredChunkReader, counter: CountingReader, settings: Settings) -> None:
+    def __init__(self, reader: PassageReader, settings: Settings) -> None:
         self._reader = reader
-        self._counter = counter
         self._settings = settings
 
     async def identities(self, ids: list[str]) -> list[models.Record]:
@@ -182,7 +173,7 @@ class _Reader:
     async def count(self, must: list[Any]) -> int:
         from qdrant_client import models
 
-        result = await self._counter.count(
+        result = await self._reader.count(
             self._settings.qdrant_collection, count_filter=models.Filter(must=must), exact=True)
         return int(result.count)
 
@@ -411,20 +402,18 @@ def _outcome(state: _State, mode: WholeMode, reason: WholeReason | None = None) 
 
 
 async def read_whole(
-    reader: StoredChunkReader | None, settings: Settings, hits: list[SearchHit], *,
+    reader: PassageReader | None, settings: Settings, hits: list[SearchHit], *,
     product: str | None, version: str | None,
     deadline_left: Callable[[], float | None] | None = None,
 ) -> tuple[list[SearchHit], WholeOutcome | None]:
     """The hits with each text document or member read whole; None when there were no hits.
 
     Bounded by `read_whole_budget_s` and half of `deadline_left()` at the start. A timeout or
-    any read error returns `hits` itself; cancellation propagates. A reader without `count`
-    reads nothing."""
+    any read error returns `hits` itself; cancellation propagates."""
     if not hits:
         return hits, None
-    if reader is None or not callable(getattr(reader, "count", None)):
+    if reader is None:
         return hits, WholeOutcome("fallback", reason="no_reader")
-    counter = cast(CountingReader, reader)
     bound = settings.read_whole_budget_s
     left = deadline_left() if deadline_left is not None else None
     if left is not None:
@@ -434,7 +423,7 @@ async def read_whole(
     state = _State()
     try:
         async with asyncio.timeout(bound):
-            await _read(_Reader(reader, counter, settings), settings, hits, state, product, version)
+            await _read(_Reader(reader, settings), settings, hits, state, product, version)
     except TimeoutError:
         log.warning("read whole timed out; packing the hits as found")
         return hits, _outcome(state, "fallback", "timeout")

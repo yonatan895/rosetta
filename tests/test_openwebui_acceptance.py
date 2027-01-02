@@ -522,7 +522,7 @@ def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkey
     server = FakeHttpServer(respond)
     monkeypatch.setattr(acceptance, "AGENT_URL", server.url)
     monkeypatch.setattr(acceptance, "agent_exec", lambda code: subprocess.run(
-        [sys.executable, "-I", "-"], input=code.encode(), capture_output=True, timeout=60, check=False))
+        [sys.executable, "-"], input=code.encode(), capture_output=True, timeout=60, check=False, env={"PYTHONPATH": str(ROOT / "src")}))
     run = acceptance.Acceptance(str(tmp_path))
     try:
         verdict = run.api_alongside("rollback-off")

@@ -73,13 +73,13 @@ from rosetta.agent.core_ports import (
     RetrievalResult,
     Retriever,
     ScriptPlaces,
-    StoredChunkReader,
 )
 from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
 from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.investigate import Report
 from rosetta.agent.investigation_log import in_history as without_log
 from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.manual_access import NO_MANUALS_LINE, READABLE
 from rosetta.agent.script_request import ScriptRequest, script_request
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
 from rosetta.agent.tool_groups import NOT_AVAILABLE_PATTERN, NOT_AVAILABLE_START, not_available_line
@@ -89,6 +89,7 @@ from rosetta.logs import error_type
 from rosetta.ports import WORD_SEARCH_ONLY, ChatMessage, Tokenizer, TokenUsage
 from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import marker_prefixes
+from rosetta.retrieve.index_door import PassageReader, Scope
 from rosetta.retrieve.query import SearchHit, window_slot
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
@@ -109,27 +110,29 @@ WORD_SEARCH_ONLY_LINE: Final = (
     "so relevant passages may be missing.")
 
 
-def empty_hits_answer(query: str, *, word_search_only: bool = False) -> str:
+def empty_hits_answer(query: str, *, word_search_only: bool = False, limited: bool = False) -> str:
     """Message for the no-hits path; identifier queries name the missing codes (capped).
     A turn with a search by words alone is no proof of absence, and its message says so (wording approved 2026-12-24).
+    While readers are `limited` it claims only what the user may read (agent/manual_access.py).
 
     Not an unfiltered-serve fallback: that would serve the must_not sibling.
     """
     ids = parse_query(query)
     terms = ids.message_ids + ids.doc_ids + ids.members
+    manuals, where = (READABLE.capitalize(), f" in {READABLE}") if limited else ("The manuals", "")
     if not terms and word_search_only:
-        return ("No manual excerpts were found for this question this time. The manuals may still cover it: "
+        return (f"No manual excerpts were found for this question this time. {manuals} may still cover it: "
                 "ask again in a few minutes, or use words the manuals use, such as an English term, "
                 "a message ID or a command name.")
     if not terms:
-        return "No supporting manual excerpts were found for this question."
+        return f"No supporting manual excerpts were found for this question{where}."
     shown = ", ".join(terms[:_EMPTY_ANSWER_MAX_TERMS])
     if len(terms) > _EMPTY_ANSWER_MAX_TERMS:
         shown += f", +{len(terms) - _EMPTY_ANSWER_MAX_TERMS} more"
     if word_search_only:
         return (f"No manual excerpts that carry {shown} were found this time. "
-                "The manuals may still cover it: ask again in a few minutes.")
-    return f"No manual excerpts carry {shown}."
+                f"{manuals} may still cover it: ask again in a few minutes.")
+    return f"No manual excerpts carry {shown}{where}."
 
 
 @dataclass
@@ -183,6 +186,8 @@ class AnswerCoreInput:
     plain_chat: bool = False
     # What answers a round of an investigation in place of a model's answer (agent/investigate.py).
     report: Report | None = None
+    # The user is proven and may read no manual; set from the reader of the turn.
+    no_manuals: bool = False
 
 
 class ComplexityClassifier(Protocol):
@@ -201,13 +206,19 @@ class AnswerCoreDeps:
     build_chat_messages_fn: PromptBuilder[list[ChatMessage]] | None = None
     classify_query_complexity_fn: ComplexityClassifier | None = None
     # Neighbour expansion reads (ANSWER_EXPAND_ENABLED); None: the stage falls back.
-    neighbours: StoredChunkReader | None = None
+    neighbours: PassageReader | None = None
     # Exact identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None: none run.
     lookup: IdentifierLookup | None = None
     # Whether the index holds an identifier (ANSWER_NOT_FILED_ENABLED); None: nothing is claimed.
     filed: FiledReader | None = None
     # The first places of a request for a script (ANSWER_SCRIPT_PLACES_ENABLED); None: none are kept.
     script_places: ScriptPlaces | None = None
+    # What the user may read, for the words of an absence alone: the readers above keep to it themselves. None: nothing limits.
+    scope: Scope | None = None
+
+
+def _limited(deps: AnswerCoreDeps) -> bool:
+    return deps.scope is not None and deps.scope.limited
 
 
 def _query_complexity(deps: AnswerCoreDeps, search_text: str) -> str:
@@ -463,7 +474,8 @@ async def retrieve_for_answer(
                 version=source.version, settings=deps.settings, parent_span=parent_span,
             )
     if deps.settings.answer_not_filed_enabled and deps.filed is not None:
-        found = await _look_up_filed(plan, source, deps.filed, deps.settings, found, parent_span)
+        found = await _look_up_filed(
+            plan, source, deps.filed, deps.settings, found, parent_span, limited=_limited(deps))
     ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
     if deps.settings.answer_expand_enabled:
         with start_as_current_span(
@@ -549,7 +561,7 @@ async def _keep_script_places(
 
 async def _look_up_filed(
     plan: SearchPlan, source: AnswerCoreInput, read: FiledReader, settings: Settings,
-    found: RetrievalResult, parent_span: trace.Span | None,
+    found: RetrievalResult, parent_span: trace.Span | None, *, limited: bool,
 ) -> RetrievalResult:
     """`found` with which identifiers of the question the index does not hold. Only the user's own
     words name one: an image's reading may be wrong. A turn with an image or telemetry asks about
@@ -567,7 +579,7 @@ async def _look_up_filed(
     counts = outcome.counts()
     if parent_span is not None:
         parent_span.set_attributes({f"rag.{name}": count for name, count in counts.items()})
-    return replace(found, not_filed=outcome, timings={**found.timings, **counts})
+    return replace(found, not_filed=replace(outcome, limited=limited), timings={**found.timings, **counts})
 
 
 async def _widen(
@@ -1063,9 +1075,10 @@ def _lookup_line(
 
 
 def _missing_lines(input_data: AnswerCoreInput) -> str | None:
-    """What the answer had to do without: the tools of a source, then identifiers that no page documents."""
-    return _join_notice(not_available_line(input_data.live_missing),
-                        None if input_data.not_filed is None else input_data.not_filed.line())
+    """What the answer had to do without: all manuals, the tools of a source, then identifiers that no page documents."""
+    return _join_notice(_join_notice(
+        NO_MANUALS_LINE if input_data.no_manuals else None, not_available_line(input_data.live_missing)),
+        None if input_data.not_filed is None else input_data.not_filed.line())
 
 
 def _refused(
@@ -1253,11 +1266,13 @@ def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings
     return output if text is None else replace(output, answer=f"{text}\n\n{output.answer}")
 
 
-def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: str) -> AnswerCoreOutput:
-    limited = bool(timings.get(WORD_SEARCH_ONLY))
-    empty_text = empty_hits_answer(query, word_search_only=limited)
+def _empty_output(
+    query: str, kind: str, timings: dict[str, int], complexity: str, *, limited: bool = False,
+) -> AnswerCoreOutput:
+    words_only = bool(timings.get(WORD_SEARCH_ONLY))
+    empty_text = empty_hits_answer(query, word_search_only=words_only, limited=limited)
     return AnswerCoreOutput(
-        answer=f"{WORD_SEARCH_ONLY_LINE}\n\n{empty_text}" if limited else empty_text,
+        answer=f"{WORD_SEARCH_ONLY_LINE}\n\n{empty_text}" if words_only else empty_text,
         citations=[],
         citations_inferred=False,
         inferred_indices=[],
@@ -1323,7 +1338,7 @@ _CUT_OFF_IN_HISTORY: Final = re.compile(
 # The lines on a search by words alone, on code that did not change, on identifiers that are not
 # in the manuals and on live tools that were away, with the line ends after them: they stand before the answer.
 _BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
-    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)}|{not_filed.LINE_PATTERN}|{NOT_AVAILABLE_PATTERN})"
+    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)}|{re.escape(NO_MANUALS_LINE)}|{not_filed.LINE_PATTERN}|{NOT_AVAILABLE_PATTERN})"
     r"[ \t]*(?:(?:\r?\n){1,2}|\Z)",
     re.MULTILINE)
 
@@ -1372,7 +1387,7 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                 if not content.strip():
                     continue
             if any(line in content for line in (
-                    WORD_SEARCH_ONLY_LINE, SAME_CODE_LINE, not_filed.LINE_START, NOT_AVAILABLE_START)):
+                    WORD_SEARCH_ONLY_LINE, SAME_CODE_LINE, NO_MANUALS_LINE, not_filed.LINE_START, not_filed.LIMITED_START, NOT_AVAILABLE_START)):
                 content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
@@ -1517,6 +1532,8 @@ async def execute_answer_core_stream(
 
     input_data, retrieved = await _retrieve_inputs(input_data, deps, parent_span)
     hits, kind, timings = retrieved.hits, retrieved.kind, retrieved.timings
+    if deps.scope == Scope.nothing():
+        input_data = replace(input_data, no_manuals=True)
 
     search_text = _search_text(input_data, settings)
     mode_text = _coding_text(input_data)
@@ -1549,7 +1566,7 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
+            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity, limited=_limited(deps)), asked=input_data),
                          input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
                 _missing_lines(input_data), _lookup_line(input_data, hits, ()))), None,
@@ -1574,7 +1591,7 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
+            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity, limited=_limited(deps)), asked=input_data),
                          input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
                 _missing_lines(input_data), _lookup_line(input_data, [], ()))), None,

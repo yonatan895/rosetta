@@ -109,7 +109,8 @@ Route of the cluster cannot block that, because it compares the path before it i
   in is off: local login, sign-up, passwords, a header. A session lasts hours, because without Redis a sign-out does not
   end one.
 - Open WebUI has one Route of its own, encrypted up to the pod. Any other Route to it is refused.
-- Users are anonymous to the agent. That is safe because everybody may read the manuals; for live reads it rests on the
+- Users are anonymous to the agent. That is safe because everybody may read the manuals; where a site limits that, the
+  signed groups take the place of this premise ([ADR-0037](0037-document-access.md)). For live reads it rests on the
   rules of the source (ADR-0012 E3).
 - **Accepted 2026-11-16:** an admin can open a share link to people who are not signed in, and the proxy cannot tell.
   Only the small admin group bounds this.

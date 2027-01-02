@@ -36,7 +36,7 @@ from rosetta.ingest.classify import ChunkType
 from rosetta.ingest.publish import publication_metadata_point_id
 from rosetta.ingest.retirement import InvalidTombstone, decode_tombstone, tombstone_point_id
 from rosetta.logs import error_type
-from rosetta.ports import AsyncQdrantReader
+from rosetta.retrieve.index_door import IndexDoor, Scope
 
 log = logging.getLogger("agent.evidence")
 
@@ -456,25 +456,24 @@ def _control_of(physical: str) -> str:
 
 
 class EvidenceService:
-    """`client` is the serving (read-only) Qdrant client, sync or async."""
-
     def __init__(
-        self, client: AsyncQdrantReader, settings: Settings, access: EvidenceAccess
+        self, door: IndexDoor, scope: Scope, settings: Settings, access: EvidenceAccess
     ) -> None:
-        self._client = client
+        self._door, self._scope = door, scope
+        self._passages, self._control = door.passages(scope), door.control()
         self._settings = settings
         self._access = access
 
     async def _aliases(self) -> dict[str, str]:
-        listing = await self._client.get_aliases()
+        listing = await self._control.get_aliases()
         return {a.alias_name: a.collection_name for a in listing.aliases}
 
     async def _binding(self, physical: str) -> tuple[BuildBinding, bool] | None:
         """The build binding and whether its receipt binds a source catalog."""
         control = _control_of(physical)
-        if not await self._client.collection_exists(control):
+        if not await self._control.collection_exists(control):
             return None
-        records = await self._client.retrieve(
+        records = await self._control.retrieve(
             control, ids=[publication_metadata_point_id(control)], with_payload=True,
         )
         if not records:
@@ -504,7 +503,7 @@ class EvidenceService:
             or binding.alias != self._settings.qdrant_collection
         ):
             return {}
-        records = await self._client.retrieve(binding.physical, ids, with_payload=True)
+        records = await self._passages.retrieve(binding.physical, ids, with_payload=True)
         minted: dict[str, str] = {}
         for record in records:
             chunk_id = str(record.id)
@@ -549,11 +548,12 @@ class EvidenceService:
         cap = self._settings.evidence_max_bytes
         budget = cap if max_bytes is None else min(max_bytes, cap)
         binding, physical = await self._pinned_build(parsed.build_id)
-        records = await self._client.retrieve(
+        records = await self._passages.retrieve(
             physical, [parsed.chunk_id], with_payload=True,
         )
         if len(records) != 1 or str(records[0].id) != parsed.chunk_id:
-            raise EvidenceFailure("corrupt", "chunk_missing")
+            # To a limited reader a closed passage and a missing one are the same.
+            raise EvidenceFailure("unavailable" if self._scope.limited else "corrupt", "chunk_missing")
         payload = records[0].payload or {}
         scope = scope_of(payload)
         grant = await self._authorize(caller, scope)
@@ -594,6 +594,8 @@ class EvidenceService:
             raise EvidenceFailure("unavailable", "no_served_build")
         if not 1 <= limit <= SOURCES_LIMIT_MAX:
             raise ValueError("limit out of range")
+        if not self._scope.sees_everything():
+            raise EvidenceFailure("unavailable", "scope")  # the catalog has no labels
         try:
             async with asyncio.timeout(self._settings.evidence_timeout_s):
                 return await self._list(caller, build_id, offset, limit, product, version)
@@ -623,8 +625,8 @@ class EvidenceService:
         for key, value in (("entry.product", product), ("entry.version", version)):
             if value is not None:
                 must.append(models.FieldCondition(key=key, match=models.MatchValue(value=value)))
-        records, after = await self._client.scroll(
-            control, scroll_filter=models.Filter(must=must), limit=min(limit, SOURCES_SCAN_CAP),
+        records, after = await self._door.catalog(
+            self._scope, control, scroll_filter=models.Filter(must=must), limit=min(limit, SOURCES_SCAN_CAP),
             offset=offset, with_payload=_CATALOG_FIELDS,
         )
         kept: list[tuple[SourceEntry, EvidenceScope, AccessGrant]] = []
@@ -671,11 +673,14 @@ class EvidenceService:
     ) -> tuple[BuildBinding, str]:
         """Resolve the build through its immutable aliases and verify the pair.
 
-        The serving alias is never consulted, so moving it cannot redirect this read."""
+        The serving alias never chooses the build, so moving it cannot redirect this read."""
         logical = self._settings.qdrant_collection
         data_alias, control_alias = build_aliases(logical, build_id)
         aliases = await self._aliases()
         physical, control = aliases.get(data_alias), aliases.get(control_alias)
+        if self._scope.limited and (physical is None or physical != aliases.get(logical)):
+            # An earlier build has earlier labels. Limited readers get the serving one, and are not told which others exist.
+            raise EvidenceFailure("unavailable", "not_serving")
         if physical is None and control is None:
             raise EvidenceFailure("unavailable", "unknown_build")
         if control is not None:
@@ -702,10 +707,10 @@ class EvidenceService:
 
         An invalid point at the tombstone id is storage damage and refuses too. Disposal writes
         the tombstone before deleting anything and never removes it (docs/ingest.md#data-disposal)."""
-        if not await self._client.collection_exists(control):
+        if not await self._control.collection_exists(control):
             # The alias just resolved here: absent means missing controls, not "no tombstone".
             raise EvidenceFailure("corrupt", "control_missing")
-        records = await self._client.retrieve(
+        records = await self._control.retrieve(
             control, ids=[tombstone_point_id(control)], with_payload=True,
         )
         if not records:

@@ -308,6 +308,8 @@ RIGHTS_GONE: Final = "Your groups may no longer have programs written for {syste
 # proposed 2026-12-26, as WHICH_ACCOUNT
 ACCOUNT_GONE: Final = ("This task goes on with the z/OS account with which it began on {system}, or not at all: your groups may not use that one any more, "
                        "or it is not known which one it was. Give the goal again, or delete this task.")
+MANUALS_GONE: Final = ("This task does not go on and shows only its state: it has read manuals that your groups may not read, or of which it is not known. "
+                       "Give the goal again, or delete this task.")
 
 # For the user, about a task
 

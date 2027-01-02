@@ -1,0 +1,4 @@
+# Who may read which manuals, in the option set that names MANUAL_ACCESS_FILE. Every name is invented.
+everything: [docs-admins]
+labels:
+  everyone: [staff, team-example]

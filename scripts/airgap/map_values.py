@@ -9,6 +9,7 @@ Fail-closed with "FAIL: ..." for everything that is refused; never prints secret
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -92,6 +93,17 @@ def _site_map_is_used(keys: Keys) -> Iterator[str]:
                "ZOS_READ_ENABLED=true and TOOL_RESEARCH_GUIDANCE_ENABLED=true (docs/deploy.md#site-map)")
     elif site_map:
         systems_file.require_known_systems(keys.raw, site_map)
+
+
+@rule
+def _manual_access_fits(keys: Keys) -> Iterator[str]:
+    """Who may read which manuals, which common.sh has checked and turned into JSON (manual_access_file.py). The chart repeats both rules."""
+    access = keys.raw.get("AIRGAP_MANUAL_ACCESS", "")
+    if access and not keys["OPENWEBUI_ENABLED"]:
+        yield "MANUAL_ACCESS_FILE needs OPENWEBUI_ENABLED=true: only Open WebUI proves a user's groups, and without them nobody could read a manual"
+    elif access and not {role for role in keys["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",") if role} <= set(json.loads(access)["everything"]):
+        yield ("MANUAL_ACCESS_FILE refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed under everything, because an Open WebUI "
+               "admin can put themselves into any group; names are not shown (docs/deploy.md#manual-access)")
 
 
 def _idp_ca(values: Mapping[str, str]) -> str:
@@ -270,7 +282,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         "groupStatement": model_config.group_statement, "siteEval": model_config.site_eval_config, "tunables": tunables.overrides}
     checks: list[Check] = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,
-        *model_config.ACCESS_CHECKS, _idp_ca, *model_config.TEAM_CHECKS, *areas.values(), _site_map_is_used,
+        *model_config.ACCESS_CHECKS, _idp_ca, *model_config.TEAM_CHECKS, *areas.values(), _site_map_is_used, _manual_access_fits,
         model_config.require_zos_bridge_agent_bounds, model_config.require_research_mode_starts,
         model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
         model_config.require_callers_keys_encrypted, model_config.require_chat_compact_fits, model_config.require_task_window_fits,
@@ -351,6 +363,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         held["siteEval"].pop("arms", None)
     if env("AIRGAP_SITE_MAP"):
         held["toolResearch"]["siteMap"] = env("AIRGAP_SITE_MAP")
+    if env("AIRGAP_MANUAL_ACCESS"):
+        values["manualAccess"] = env("AIRGAP_MANUAL_ACCESS")
     if not generations_args:
         # The changed limits of limits.yaml, which common.sh has checked: per pod, the ones it reads.
         held["limits"] = limits_file.chart_values(os.environ, ingest=not deploy_only)

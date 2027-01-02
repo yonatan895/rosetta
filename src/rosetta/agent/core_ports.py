@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
-from uuid import UUID
 
 from rosetta.agent.answer import PreparedPrompt
 from rosetta.config import PromptOrder, Settings
@@ -15,8 +14,6 @@ from rosetta.retrieve.filters import QueryIdentifiers
 from rosetta.retrieve.query import SearchHit
 
 if TYPE_CHECKING:
-    from qdrant_client import models
-
     from rosetta.agent.answer_whole import WholeOutcome
     from rosetta.agent.identifier_lookups import LookupOutcome
     from rosetta.agent.not_filed import NotFiled
@@ -100,22 +97,6 @@ class ScriptPlaces(Protocol):
         (`agent.script_places.read_places`), each marked with its kind. A failure is raised. No model
         call."""
         ...
-
-
-class StoredChunkReader(Protocol):
-    """The two stored-point reads neighbour expansion makes: a read-only
-    subset of `AsyncQdrantReader`. No search, write or admin surface."""
-
-    async def retrieve(
-        self, collection_name: str, ids: list[str], *,
-        with_payload: bool | list[str], with_vectors: bool = False,
-    ) -> list[models.Record]: ...
-
-    async def scroll(
-        self, collection_name: str, *,
-        scroll_filter: models.Filter | None = None, limit: int = 10,
-        with_payload: bool | list[str], offset: int | str | UUID | None = None,
-    ) -> tuple[list[models.Record], int | str | UUID | None]: ...
 
 
 class PromptBuilder[T](Protocol):

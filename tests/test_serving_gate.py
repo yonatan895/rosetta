@@ -705,7 +705,7 @@ def test_the_readers_the_agent_is_given_offer_no_write():
     check over src refuses a call a reader does not declare and a client that is no reader."""
     reads = {"collection_exists", "get_collection", "get_aliases", "scroll", "retrieve", "query_points",
              "query_batch_points"}
-    assert get_protocol_members(AsyncQdrantReader) == reads | {"close"}
+    assert get_protocol_members(AsyncQdrantReader) == reads | {"close", "count"}
     assert get_protocol_members(QdrantReader) == reads | {"collection_cluster_info", "cluster_status"}
-    assert [f.type for f in dataclasses.fields(AgentResources) if f.name == "qdrant"] == ["AsyncQdrantReader"]
-    assert app_mod.__annotations__["qdrant"] == "AsyncQdrantReader"
+    assert [f.type for f in dataclasses.fields(AgentResources) if f.name == "passages"] == ["PassageReader"]
+    assert app_mod.__annotations__["door"] == "IndexDoor"

@@ -117,9 +117,10 @@ MAX_REPEATS: Final = 20
 # The list of z/OS systems is a site source too: its connectors, its groups and the readers of
 # programs that it switches on, which no row uses, as those of a single bridge. So are the tools
 # that the site made itself, which would change what the core is judged by (ADR-0036). And what a user
-# may choose between the pod's models: the run serves one, and its requests choose nothing.
+# may choose between the pod's models: the run serves one, and its requests choose nothing. Nor is the
+# run's group limited in what it may read.
 DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_", "ZOS_SYSTEMS",
-                           "SITE_TOOL", "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY", "LLM_LEVELS", "LLM_MENU")
+                           "SITE_TOOL", "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY", "LLM_LEVELS", "LLM_MENU", "MANUAL_ACCESS")
 # The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",
                      "TOOL_RESEARCH_SPLUNK_URL", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -2930,6 +2931,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
     import rosetta.agent.app as app_module
     from rosetta.agent.turn_record import captured
     from rosetta.config import Settings
+    from rosetta.retrieve.index_door import IndexDoor
 
     app_mod: Any = app_module   # its published clients are replaced by the fixtures below
 
@@ -2978,7 +2980,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
                 app_mod.tokenizer = tokenizer
             model = ModelRecorder(app_mod.llm, manuals, delays)
             app_mod.llm = model
-            app_mod.qdrant = FixtureStore()
+            app_mod.door = IndexDoor(cast(Any, FixtureStore()))
             tag = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
             records = TurnRecords()
             stack.enter_context(captured(records))

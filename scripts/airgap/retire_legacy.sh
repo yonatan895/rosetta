@@ -10,6 +10,8 @@
 # --stage retire, and --rollback without --to, to its kept copy) are retired
 # by docs/adr/0021-retire-flat-collection-migration.md: each refuses before any
 # cluster call, naming the last release that has them.
+# While a file says who may read which manuals it refuses when a document would open there to more groups than now, unless
+# --documents-open-ok says so, and when only the running agent still has that limit (docs/deploy.md#manual-access-off).
 # Uses the writer key (`api-key`), sent on stdin, never printed.
 # Runbook: $REEMBED_RUNBOOK (common.sh).
 
@@ -22,11 +24,12 @@ refuse_retired_keys
 # for the retired stages keep the flat-collection one (FLAT_MIGRATION).
 LAYOUT_RUNBOOK=$REEMBED_RUNBOOK
 
-usage="usage: $0 --rollback --confirm $LEGACY_COLLECTION --to <physical> [--qdrant-url http://127.0.0.1:<port>]"
+usage="usage: $0 --rollback --confirm $LEGACY_COLLECTION --to <physical> [--qdrant-url http://127.0.0.1:<port>] [--documents-open-ok]"
 MODE=""
 REPOINT_TO=""
 CONFIRM=""
 QDRANT_LOCAL_URL=""
+OPEN_OK=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --stage|--space-verified|--no-keep-ok)
@@ -40,6 +43,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2 ;;
         --rollback) [ -z "$MODE" ] || die "E_RETIRE_ARGS: give --rollback once; $usage"; MODE=rollback; shift ;;
+        --documents-open-ok) OPEN_OK=$1; shift ;;
         --help|-h) echo "$usage"; exit 0 ;;
         *) die "unknown argument (see --help): $usage" ;;
     esac
@@ -58,6 +62,7 @@ if [ -n "$QDRANT_LOCAL_URL" ]; then
 fi
 
 resolve_aliases
+resolve_manual_access
 case "$QDRANT_RELEASE" in
     ""|-*|*[!a-z0-9-]*) die "QDRANT_RELEASE must be a DNS-1123 label" ;;
 esac
@@ -86,18 +91,21 @@ case "$REPLICAS" in
 esac
 
 take_change_lock airgap:retire-legacy
+refuse_lost_manual_access "documents that are closed now could open in $REPOINT_TO, and nothing would say so"
 _key_b64=$($KC -n "$NAMESPACE" get secret "$QDRANT_NAME-apikey" -o "jsonpath={.data['api-key']}" 2>/dev/null) || _key_b64=""
 [ -n "$_key_b64" ] ||
     die "E_RETIRE_NO_WRITER_KEY: cannot read key api-key of Secret $QDRANT_NAME-apikey; nothing was changed"
 _rc=0
+# shellcheck disable=SC2086
+set -- "$MODE" --collection "$LEGACY_COLLECTION" --to "$REPOINT_TO" ${AIRGAP_MANUAL_ACCESS:+--access "$AIRGAP_MANUAL_ACCESS"} $OPEN_OK
 if [ -n "$QDRANT_LOCAL_URL" ]; then
     echo "==> $MODE: running on this host against $QDRANT_LOCAL_URL with the writer key (sent on stdin, never printed)"
     { printf '%s' "$_key_b64" | base64 -d 2>/dev/null; printf '\n'; } |
-        QDRANT_URL=$QDRANT_LOCAL_URL python3 scripts/airgap/legacy_layout.py "$MODE" --collection "$LEGACY_COLLECTION" --to "$REPOINT_TO" || _rc=$?
+        QDRANT_URL=$QDRANT_LOCAL_URL python3 scripts/airgap/legacy_layout.py "$@" || _rc=$?
 else
     echo "==> $MODE: running in the agent pod with the writer key (sent on stdin, never printed)"
     { printf '%s' "$_key_b64" | base64 -d 2>/dev/null; printf '\n'; } |
-        layout_exec "$MODE" --collection "$LEGACY_COLLECTION" --to "$REPOINT_TO" || _rc=$?
+        layout_exec "$@" || _rc=$?
 fi
 unset _key_b64
 case "$_rc" in

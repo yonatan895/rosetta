@@ -39,6 +39,7 @@ from rosetta.agent.serve import _TlsMark
 from rosetta.agent.tokenizer import CompletionUsageTokenizer
 from rosetta.logs import JsonFormatter, error_type
 from rosetta.ports import ChatResult, TokenUsage
+from rosetta.retrieve.index_door import IndexDoor
 from tests.fakes import ServingGateFake
 from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
 from tests.helpers_airgap import REPO, system_path, write_stub
@@ -361,7 +362,7 @@ def test_neighbour_expansion_off_leaves_the_request_as_it_was(
     c, exporter = client
     llm = _RecordingLLM()
     monkeypatch.setattr(answer_expand, "expand_hits", never)
-    monkeypatch.setattr(app_mod, "qdrant", _FailingStore())
+    monkeypatch.setattr(app_mod, "door", IndexDoor(_FailingStore()))
     monkeypatch.setattr(app_mod, "llm", llm)
     monkeypatch.setattr(app_mod.settings, "answer_select_enabled", select)
     monkeypatch.setattr(app_mod.settings, "answer_expand_enabled", False)
@@ -412,7 +413,7 @@ def test_neighbour_expansion_records_only_labels_and_counts(
     corpus = Corpus().add([("A", [(3, 3)] * 3)],
                           scope={label: {"doc_id": CANARY_DOC, "title": CANARY_HEADER} for label in labels})
     monkeypatch.setattr(app_mod, "retrieve_search", MagicSearch(hits=[corpus.hit("A#1")]))
-    monkeypatch.setattr(app_mod, "qdrant", _FailingStore() if fails else StoredChunksFake(corpus.payloads))
+    monkeypatch.setattr(app_mod, "door", IndexDoor(_FailingStore() if fails else StoredChunksFake(corpus.payloads)))
     monkeypatch.setattr(app_mod.settings, "answer_expand_enabled", True)
     with caplog.at_level(logging.INFO):
         if path == "/v1/answer":

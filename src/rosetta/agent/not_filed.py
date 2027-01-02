@@ -21,6 +21,7 @@ from typing import Final
 
 from rosetta.agent.answer import DECLINE_PREFIX
 from rosetta.agent.core_ports import FiledReader
+from rosetta.agent.manual_access import READABLE
 from rosetta.agent.user_message import is_hex_line
 from rosetta.config import Settings
 from rosetta.logs import error_type
@@ -47,9 +48,10 @@ NOT_FILED_COUNTS: Final = ("not_filed_checked", "not_filed", "not_filed_alone", 
 
 # The reader's line (accepted 2026-12-24). It opens the answer; set by code, never by the model.
 LINE_START: Final = "Not in the indexed manuals: "
+LIMITED_START: Final = f"Not in {READABLE}: "
 LINE_MORE: Final = ", +{count} more"
 # The line in an assistant message that a client sends back.
-LINE_PATTERN: Final = rf"{re.escape(LINE_START)}[A-Z0-9-]+(?:, [A-Z0-9-]+)*(?:, \+\d+ more)?\."
+LINE_PATTERN: Final = rf"(?:{re.escape(LINE_START)}|{re.escape(LIMITED_START)})[A-Z0-9-]+(?:, [A-Z0-9-]+)*(?:, \+\d+ more)?\."
 # The model's text (accepted 2026-12-24), the first thing in the turn's message.
 REFUSAL: Final = (
     "Not in the indexed manuals: {ids}. Code searched every indexed page for each identifier named "
@@ -210,26 +212,30 @@ def _only_asks(rest: str, names: Sequence[NamedIdentifier]) -> bool:
 @dataclass(frozen=True)
 class NotFiled:
     """One turn's lookups. `names` are proved absent; `alone`: the whole question is about them.
-    `failed`: the lookups did not finish, so nothing is claimed."""
+    `failed`: the lookups did not finish, so nothing is claimed. `limited`: they saw what the user may read."""
 
     checked: int
     names: tuple[str, ...] = ()
     alone: bool = False
     failed: bool = False
+    limited: bool = False
 
     def line(self) -> str | None:
         """The reader's line, or None when nothing is proved absent."""
         if not self.names:
             return None
         more = len(self.names) - LINE_MAX
-        return (LINE_START + ", ".join(self.names[:LINE_MAX])
+        return ((LIMITED_START if self.limited else LINE_START) + ", ".join(self.names[:LINE_MAX])
                 + (LINE_MORE.format(count=more) if more > 0 else "") + ".")
 
     def refusal(self, titles: Iterable[str] = (), *, alone: bool = False) -> str:
         """The model's text; `alone` when the prompt holds no excerpt because of it."""
-        text = REFUSAL.format(ids=", ".join(self.names))
+        text, rest = REFUSAL.format(ids=", ".join(self.names)), REFUSAL_REST
+        if self.limited:
+            text, rest = (said.replace("the indexed manuals", READABLE).replace("every indexed page", f"every page of {READABLE}")
+                          for said in (text, rest))
         if not alone:
-            return text + REFUSAL_REST
+            return text + rest
         shown = "\n".join(f"- {title}" for title in list(dict.fromkeys(titles))[:TITLES_MAX])
         return text + REFUSAL_ALONE + (REFUSAL_TITLES.format(titles=shown) if shown else "")
 

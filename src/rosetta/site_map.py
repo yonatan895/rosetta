@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -384,31 +384,37 @@ def read_yaml(text: str) -> Any:
     return plain(root) if root is not None else None
 
 
-def main(argv: Sequence[str]) -> int:
-    """Print the map of the named file as one line of JSON, and on stderr what is unusable."""
+def print_json(path: str, key: str, load: Callable[[Any], Any]) -> tuple[int, Any]:
+    """Print the file that the operator key `key` names as one line of JSON, once `load` took it. An exit code, and what `load` made."""
     try:
-        with open(argv[0], "rb") as handle:
+        with open(path, "rb") as handle:
             raw = handle.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise Refused(f"larger than {MAX_BYTES} bytes")
         data = read_yaml(raw.decode("utf-8"))
         found = load(data)
     except (OSError, UnicodeDecodeError):
-        print("FAIL: SITE_MAP_FILE: not a readable UTF-8 file beside the operator file", file=sys.stderr)
-        return 1
+        print(f"FAIL: {key}: not a readable UTF-8 file beside the operator file", file=sys.stderr)
+        return 1, None
     except RecursionError:
-        print("FAIL: SITE_MAP_FILE: nested too deeply", file=sys.stderr)
-        return 1
+        print(f"FAIL: {key}: nested too deeply", file=sys.stderr)
+        return 1, None
     except ImportError:
-        print("FAIL: SITE_MAP_FILE needs PyYAML (the yaml module) installed for this host's python3", file=sys.stderr)
-        return 1
+        print(f"FAIL: {key} needs PyYAML (the yaml module) installed for this host's python3", file=sys.stderr)
+        return 1, None
     except Refused as exc:
-        print(f"FAIL: SITE_MAP_FILE: {exc}", file=sys.stderr)
-        return 1
-    for problem in found.problems():
-        print(f"WARN: SITE_MAP_FILE: {problem}, so it is not used there", file=sys.stderr)
+        print(f"FAIL: {key}: {exc}", file=sys.stderr)
+        return 1, None
     print(json.dumps(data, separators=(",", ":"), ensure_ascii=True))
-    return 0
+    return 0, found
+
+
+def main(argv: Sequence[str]) -> int:
+    """Print the map of the named file as one line of JSON, and on stderr what is unusable."""
+    code, found = print_json(argv[0], "SITE_MAP_FILE", load)
+    for problem in found.problems() if found else ():
+        print(f"WARN: SITE_MAP_FILE: {problem}, so it is not used there", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

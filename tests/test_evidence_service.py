@@ -28,6 +28,7 @@ from rosetta.agent.evidence import (
     Unauthenticated,
     build_evidence,
     encode_reference,
+    encode_sources_cursor,
     parse_reference,
 )
 from rosetta.agent.metrics import endpoint_for_path
@@ -37,6 +38,7 @@ from rosetta.ingest.build import BuildBinding, build_aliases, decode_build_bindi
 from rosetta.ingest.chunk import make_chunk_id
 from rosetta.ingest.publish import publication_metadata_point_id
 from rosetta.ingest.retirement import decode_tombstone, tombstone_point_id
+from rosetta.retrieve.index_door import IndexDoor, Scope
 from tests.fakes import settings_kw
 from tests.helpers_agent_local import set_agent_env
 
@@ -241,8 +243,8 @@ def _world(payload=None, build=BUILD_A, physical="wt405_gen_a", **publish_kw):
     return qd
 
 
-def _service(qd, access=None, **settings_overrides):
-    return EvidenceService(qd, _settings(**settings_overrides), access or SharedCorpusAccess())
+def _service(qd, access=None, scope=None, **settings_overrides):
+    return EvidenceService(IndexDoor(qd), scope or Scope.no_limit(), _settings(**settings_overrides), access or SharedCorpusAccess())
 
 
 def _generation(qd, physical, outcome="compatible") -> ServingGeneration:
@@ -388,6 +390,25 @@ async def test_removed_build_is_unavailable_never_the_successor():
     assert (refusal.kind, refusal.reason) == ("unavailable", "unknown_build")
     successor = (await _service(qd).mint_references(_generation(qd, "wt405_gen_b"), [CHUNK]))[CHUNK]
     assert (await _service(qd).read_evidence(CALLER, successor)).text == "successor"
+
+
+@pytest.mark.anyio
+async def test_a_limited_user_is_told_the_same_of_an_earlier_build_as_of_one_that_never_was():
+    """An earlier build has earlier labels, and the catalog has none: only who sees everything gets the list (ADR-0037)."""
+    qd = _world(serving=True, catalog=SOURCES)
+    ref = (await _service(qd).mint_references(_generation(qd, "wt405_gen_a"), [CHUNK]))[CHUNK]
+    cursor = encode_sources_cursor(BUILD_A, _catalog_id("wt405_gen_a", REV))
+    everything = _service(qd, scope=Scope(limited=True, labels=None))
+    some = _service(qd, scope=Scope(limited=True, labels=frozenset({"one"})))
+    assert (await _refusal(some.list_sources(CALLER, limit=5, served_build=BUILD_A))).kind == "unavailable"
+    assert len((await everything.list_sources(CALLER, limit=5, served_build=BUILD_A)).sources) == len(SOURCES)
+    qd.publish(BUILD_B, "wt405_gen_b", {CHUNK: _payload()}, serving=True)
+    qd.calls.clear()
+    for reader in (everything, some):
+        for asked in (ref, encode_reference(str(uuid.UUID(int=7)), CHUNK, parse_reference(ref).digest)):
+            assert (await _refusal(reader.read_evidence(CALLER, asked))).kind == "unavailable"
+        assert (await _refusal(reader.list_sources(CALLER, limit=5, cursor=cursor))).kind == "unavailable"
+    assert set(qd.calls) == {"get_aliases"}
 
 
 PHYSICAL_A = "wt405_gen_a"
@@ -790,7 +811,7 @@ async def test_legacy_or_refused_or_foreign_generations_mint_nothing():
     mismatched = replace(_generation(qd, "wt405_gen_a"), physical="wt405_gen_b")
     assert await _service(qd).mint_references(mismatched, [CHUNK]) == {}
 
-    other = EvidenceService(qd, _settings(qdrant_collection="another_corpus"),
+    other = EvidenceService(IndexDoor(qd), Scope.no_limit(), _settings(qdrant_collection="another_corpus"),
                             SharedCorpusAccess())
     assert await other.mint_references(_generation(qd, "wt405_gen_a"), [CHUNK]) == {}
     assert await _service(qd).mint_references(_generation(qd, "wt405_gen_a"), []) == {}
@@ -1057,7 +1078,7 @@ def http(monkeypatch, synthetic_pdf, servable_representation_gate):
 
     with TestClient(app_mod.app) as client:
         qd = _world(serving=True, catalog=SOURCES)
-        monkeypatch.setattr(app_mod, "qdrant", qd)
+        monkeypatch.setattr(app_mod, "door", IndexDoor(qd))
         monkeypatch.setattr(app_mod, "retrieve_search", search)
         monkeypatch.setattr(app_mod, "llm", Llm())
         monkeypatch.setattr(app_mod, "serving_gate", __import__("tests.fakes", fromlist=["x"])
@@ -1247,7 +1268,7 @@ def test_http_sources_bounds_and_cursor_envelopes(http):
 
 def test_http_sources_on_a_build_without_a_catalog_is_503(http):
     qd = _world(serving=True)  # schema-2 receipt: no catalog
-    http.monkeypatch.setattr(http.app, "qdrant", qd)
+    http.monkeypatch.setattr(http.app, "door", IndexDoor(qd))
     _sources_error(_sources(http), 503, "sources_unavailable")
 
 

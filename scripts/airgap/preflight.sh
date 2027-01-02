@@ -480,6 +480,8 @@ preflight_cluster_state() {
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"
 
+        refuse_lost_manual_access "everybody who can sign in would read every document" "$_pf_dir/app-existing.json"
+
         # Objects omitted from the first Helm release never enter its history: inspect the
         # fixed legacy inventory; failed discovery or reads stop the deploy.
         _app_apis=$($KC api-resources -o name) || die "cannot discover optional application APIs"
@@ -546,5 +548,6 @@ PY
     check_quota_for_site_tools "$_pf_dir"
     preflight_models_file "$_pf_dir"
     check_served_window
+    show_manual_access
     unset _pf_dir
 }

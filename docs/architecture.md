@@ -110,8 +110,8 @@ document can be found, a physical name does not prove that nothing changes, and 
 Rules of the answer core, held by tests of its imports and types:
 
 - Transports call shared operations. `answer_core` imports no application, stream or MCP module and has no handle on storage.
-- Serving code holds only the read protocol (`ports.AsyncQdrantReader`). The writer protocol belongs to ingest and administration. The
-  read-only key is the real limit; a type is none.
+- Serving code gets passages and control records only from the readers of `retrieve/index_door.py` ([ADR-0037](adr/0037-document-access.md)). The writer
+  protocol belongs to ingest and administration. The read-only key is the real limit; a type is none.
 - Clients belong to the application, which opens and closes them. A request closes its own streams, never a shared client.
 - After the first word was sent, a failed model call is not repeated: the reader would see two beginnings.
 

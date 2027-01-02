@@ -126,7 +126,10 @@ class Worker:
         return (texts.ACCOUNT_GONE if system in map(bare, self._systems(groups)) else text).format(system=system)
 
     def _lost(self, rows: Sequence[Row], groups: Collection[str]) -> str:
-        """The same of what a task has read: where they have a system, but not with the account with which it was read there; "" for none."""
+        """The same of what a task has read: where they have a system, but not with the account with which it was read there, or may not read each manual;
+        "" for none."""
+        if not self.sources.all_readable(of(rows, "read"), groups):
+            return texts.MANUALS_GONE
         may = self.sources.permitted(groups)
         lost = next((bare(one) for one in (body["source"] for body in of(rows, "read")) if bare(one) in map(bare, may) and not self.sources.known(one) <= may), "")
         return lost and texts.ACCOUNT_GONE.format(system=lost.partition(" ")[2])
@@ -135,7 +138,8 @@ class Worker:
         """Its owner, and from its first run on, because that is on their system too, also everybody else, as long as they may order on the system
         and read what it has read."""
         return ((rows[0].body["owner"] == order.owner or bool(of(rows, "job"))) and self._may(rows, order.groups)
-                and frozenset().union(*(self.sources.known(body["source"]) for body in of(rows, "read"))) <= self.sources.permitted(order.groups))
+                and frozenset().union(*(self.sources.known(body["source"]) for body in of(rows, "read"))) <= self.sources.permitted(order.groups)
+                and self.sources.all_readable(of(rows, "read"), order.groups))
 
     def _named_for(self, rows: Sequence[Row], order: Order) -> Sequence[Row]:
         """The rows of a task for a page: its system stands in them as the reader names it."""

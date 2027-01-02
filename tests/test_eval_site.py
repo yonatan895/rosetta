@@ -19,6 +19,7 @@ from rosetta.agent.sse import (
     format_openai_progress,
 )
 from rosetta.eval.follow_up import DEFAULT_FOLLOW_UP, FOLLOW_UPS
+from rosetta.retrieve.index_door import IndexDoor
 
 HEALTH = {"status": "ok", "qdrant": True, "embed": True,
           "representation": "compatible", "rerank": None}
@@ -2507,8 +2508,7 @@ def test_real_app_expand_off_keeps_the_pool_join_and_expand_on_joins_neighbours(
         env = {"ANSWER_EXPAND_ENABLED": "true" if expand_enabled else "false",
                "ANSWER_EXPAND_BUDGET": "4", "ANSWER_EXPAND_PER_HIT": "4"}
         with agent_client(monkeypatch, llm=llm, search=search, env=env) as client:
-            monkeypatch.setattr(app_mod, "qdrant",
-                                StoredChunksFake({cid: payloads[cid] for cid in stored}))
+            monkeypatch.setattr(app_mod, "door", IndexDoor(StoredChunksFake({cid: payloads[cid] for cid in stored})))
             pool = client.post("/v1/search", json={"query": entry["query"], "limit": 16}).json()["hits"]
             join = ResponseJoin()
             row = run_query(client, entry, None, pool, stream=stream, response_join=join)

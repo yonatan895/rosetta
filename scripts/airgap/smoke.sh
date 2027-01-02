@@ -81,6 +81,26 @@ elif [ "$_health_rc" -ne 0 ]; then
     die "/healthz probe did not report ok — check the printed body: representation reembed_required/pending needs --reingest, legacy needs a new collection (unsupported stored data), unknown means the store is unreachable, otherwise Qdrant/embedder connectivity"
 fi
 
+# A signed statement of a user's groups counts for one minute. While readers are limited a clock that runs away would stop every
+# answer, so Open WebUI, which signs, and each agent pod are compared long before that.
+clock_of() {
+    _now=$(date +%s)
+    _there=$($KC -n "$NAMESPACE" exec "$@" -- date +%s </dev/null 2>/dev/null) || _there=""
+    case $_there in ""|*[!0123456789]*) die "the clock of $1 cannot be read" ;; esac
+    echo $((_there - _now))
+}
+if [ -n "${MANUAL_ACCESS_FILE:-}" ]; then
+    _signer=$(clock_of deploy/rag-openwebui -c openwebui) || exit 1
+    _pods=$($KC -n "$NAMESPACE" get pods -l app=rag-agent --field-selector=status.phase=Running -o name) || die "the agent pods cannot be listed"
+    for _pod in $_pods; do
+        _off=$(clock_of "$_pod" -c agent) || exit 1
+        _off=$((_off - _signer))
+        [ "${_off#-}" -le 20 ] ||
+            die "E_CLOCKS: the clocks of Open WebUI and of $_pod are ${_off#-} seconds apart. Above 60 nobody's rights can be checked, and no question is answered: repair the time service of the two nodes"
+    done
+    echo "Clocks of Open WebUI and of the agent pods: at most 20 s apart"
+fi
+
 # Each z/OS connector of a systems file: a report, never a gate, as one that is down stops no other.
 if [ -n "${ZOS_SYSTEMS_FILE:-}" ] && [ "$(bool_flag ZOS_READ_ENABLED false)" = "true" ]; then
     while read -r _connector _; do
@@ -98,8 +118,11 @@ fi
 import httpx2
 import sys
 
-query = sys.argv[1]
-r = httpx2.post("http://localhost:8080/v1/search", json={"query": query, "limit": 8}, timeout=30)
+from rosetta.tools.signed import signed
+
+url = "http://localhost:8080/v1/search"
+content, headers = signed(url, {"query": sys.argv[1], "limit": 8})
+r = httpx2.post(url, content=content, headers=headers, timeout=30)
 r.raise_for_status()
 hits = r.json()["hits"]
 print(f"hits={len(hits)}")

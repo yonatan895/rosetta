@@ -3188,6 +3188,7 @@ def test_the_proxy_refuses_every_share_path_while_a_live_source_is_on_for_some(z
     off.get("toolResearch", {}).pop("tools", None)
     assert conf(set_path(off, SOURCE_SWITCHES[source], False)) == plain
     some = conf(_source_values(source, groups="docs-admins,docs-owners"))
+    assert conf({**_source_values(source), "manualAccess": '{"everything":["docs-admins","docs-owners"]}'}) == some
     for remote in (ROUTE_PEER, "127.0.0.1"):
         for path in SHARE_PATHS:
             assert _proxy_admits(remote, path) and not _proxy_admits(remote, path, some), (remote, path)
@@ -4286,6 +4287,7 @@ REFUSED = {
          {"openwebui.secretName": "", "openwebui.host": "", "openwebui.oidc.providerUrl": "", "openwebui.oidc.clientId": ""}),
         (WILD_ROLE, {"openwebui.oidc.allowedRoles": "staff,*"}),
         (NO_PEM[0], {"openwebui.oidc.caBundle": "  \n"}),
+        ("manualAccess needs openwebui.enabled and groupStatement.secretName", {"manualAccess": '{"everything":["zq-leads"]}'}),
         ("openwebui.ratings.enabled=true requires feedback.enabled=true", {"openwebui.ratings": {"enabled": True}, "feedback.enabled": False}),
         ("metrics.collector.enabled=true requires metrics.enabled=true", {"metrics.collector": {"enabled": True}}),
         ("metrics.serviceMonitor.enabled=true requires metrics.enabled=true", {"metrics.serviceMonitor": {"enabled": True}}),
@@ -4338,6 +4340,8 @@ REFUSED = {
           "tunables.agent.GITLAB_TOOL_GROUPS": "zq-lead,zq-it"}),
         ("openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while a live source (z/OS, Splunk or GitLab) is on for only some",
          {"openwebui.chats.share": True}),
+        (("manualAccess refused: every role", "openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while manualAccess"),
+         {"manualAccess": '{"everything":["zq-leads"]}'}),
         (WILD_ROLE, {"openwebui.oidc.allowedRoles": "signed-in"}),
         (NO_PEM, {"zosRead.ftp.transportMode": "ftps", **dict.fromkeys(CA_BUNDLES, PRIVATE_KEY + SPLUNK_CA)}),
         (("teamTools.splunk.config: key gateway must be \"splunk\"", "teamTools.splunk.config: backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt"),
@@ -4654,7 +4658,7 @@ def test_the_chart_ships_empty_what_only_a_site_can_know():
         return {".".join(path)} if node in ("", [], {}, None) else set()
 
     shipped = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
-    assert empty(shipped) == {f"{part}.{name}" for part, names in SHIPPED_EMPTY.items() for name in names.split()}
+    assert empty(shipped) == {f"{part}.{name}" for part, names in SHIPPED_EMPTY.items() for name in names.split()} | {"manualAccess"}
     assert {path: functools.reduce(dict.get, path.split("."), shipped) for path in SHIPPED} == SHIPPED
 
 

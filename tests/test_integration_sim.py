@@ -2746,7 +2746,8 @@ def test_inflight_and_warm_http_readers_keep_verified_generation(
         with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as http:
             query = {"query": "reactor cooling channel", "limit": 10}
             assert texts(http.post("/v1/search", json=query)) == TEXTS
-            original = app_mod.qdrant.query_batch_points
+            reader = app_mod.door._client
+            original = reader.query_batch_points
 
             async def delayed(collection_name, *args, **kwargs):
                 seen.append(collection_name)
@@ -2755,7 +2756,7 @@ def test_inflight_and_warm_http_readers_keep_verified_generation(
                     assert await asyncio.to_thread(release.wait, 30), "publisher never released reader"
                 return await original(collection_name, *args, **kwargs)
 
-            monkeypatch.setattr(app_mod.qdrant, "query_batch_points", delayed)
+            monkeypatch.setattr(reader, "query_batch_points", delayed)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(http.post, "/v1/search", json=query)
                 try:
@@ -3725,9 +3726,9 @@ def _stop(proc: subprocess.Popen | None) -> None:
             proc.kill()
 
 
-def _alias_target(qdrant_url: str) -> str | None:
+def _alias_target(qdrant_url: str, alias: str = UPGRADE_ALIAS) -> str | None:
     aliases = httpx2.get(f"{qdrant_url}/aliases", timeout=10).json()["result"]["aliases"]
-    return next((a["collection_name"] for a in aliases if a["alias_name"] == UPGRADE_ALIAS), None)
+    return next((a["collection_name"] for a in aliases if a["alias_name"] == alias), None)
 
 
 def _collections(qdrant_url: str) -> set[str]:
@@ -3791,11 +3792,11 @@ def _search(url: str, query: str = UPGRADE_QUERY) -> httpx2.Response:
     return httpx2.post(f"{url}/v1/search", json={"query": query}, timeout=30)
 
 
-def _layout_run(qdrant_url: str, *args: str) -> subprocess.CompletedProcess:
+def _layout_run(qdrant_url: str, *args: str, alias: str = UPGRADE_ALIAS) -> subprocess.CompletedProcess:
     """scripts/airgap/legacy_layout.py, the deploy preflight and the going-back step, as run."""
     return subprocess.run(
         [sys.executable, "-I", str(REPO_ROOT / "scripts" / "airgap" / "legacy_layout.py"), *args,
-         "--collection", UPGRADE_ALIAS],
+         "--collection", alias],
         input="sim-writer-key\n", env={"QDRANT_URL": qdrant_url, "PATH": os.environ.get("PATH", "")},
         capture_output=True, text=True, check=False)
 
@@ -4330,3 +4331,272 @@ def test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinne
             assert {int(m.chunk_id) for g in result.groups for m in g.matches} == expected[name], name
     finally:
         client.delete_collection(collection)
+
+
+ACCESS_ALIAS = "sim-access"
+_ACCESS_KEY = "statement_key_0123456789abcdef0123456789"
+_ENTRY_SECRET = "entry-secret_0123456789-abcdefghijklmnop"
+_GOALS_TOKEN = "goals-token_0123456789-abcdefghijklmnop"
+
+
+def _levels(asked: dict):
+    """The filter of a question and of every question inside it."""
+    yield asked.get("filter") or {}
+    for inner in asked.get("prefetch") or []:
+        yield from _levels(inner)
+
+
+def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_url, mock_url, tmp_path, monkeypatch):
+    """ADR-0037, with a table of its own for who may read what. Every document has a mark in its name, title, headings and
+    text. No answer, listing, count or model request of a user may hold the mark of a document closed to them, and each request
+    that reaches Qdrant must carry their condition at every level, so a path that forgets it fails though nothing surfaces."""
+    import random
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import ContextVar
+    from urllib.parse import urlsplit
+
+    import httpx
+    from qdrant_client import QdrantClient, models
+
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.evidence import encode_reference, parse_reference
+    from rosetta.agent.manual_access import NO_MANUALS_LINE, READABLE
+    from rosetta.goals import service as goals_service
+    from rosetta.tools.signed import signed
+    from tests.helpers_openwebui import docs_pipe
+    from tests.test_chat_api import _draft_of
+    from tests.test_manual_access import READS, READS_NOTHING
+    from tests.test_site_tools import _served
+
+    rnd = random.Random(37)
+    shelves = [f"shelf-{n}" for n in range(4)]
+    marks = {f"note-{rnd.randrange(16 ** 6):06x}z": (shelves[n % 4], f"QXA{n:03}I") for n in range(12)}
+    corpus = tmp_path / "library"
+    for mark, (shelf, message) in marks.items():
+        (corpus / shelf).mkdir(parents=True, exist_ok=True)
+        (corpus / shelf / f"{mark}.md").write_text(
+            f"# Guide {mark}\n\n" + "".join(
+                f"## {message} part {part} {mark}\n\n{message} {mark} says that the storage pool is full. It names COMMON.DATA.SET "
+                f"and {' '.join(rnd.choices(['volume', 'queue', 'initiator', 'catalog', 'spool'], k=40))}.\n\n" for part in range(3)),
+            encoding="utf-8")
+    granted = {"everyone": {"g1", "g2", "g3"}, "team-a": {"g2"}, "team-b": {"g1", "g3"}}  # nobody is granted team-c
+    table = json.dumps({"everything": ["All"], "labels": {label: sorted(groups) for label, groups in granted.items()}})
+    first = dict(zip(shelves, ("everyone", "team-a", "team-b", "team-c"), strict=True))
+    second = dict(zip(shelves, ("team-a", "team-c", "everyone", "team-b"), strict=True))
+
+    def ingest(labels, **how):
+        (corpus / "access-labels.conf").write_text("".join(
+            f"[{label}]\n{shelf}\n" for shelf, label in labels.items() if label != "everyone"), encoding="utf-8")
+        _ingest(monkeypatch, qdrant_url, ACCESS_ALIAS, corpus, tmp_path / "inv.jsonl", **how)
+
+    for key, value in {
+        "INGEST_TEXT_PHRASE_INDEX_ENABLED": "true", "NAME_SWEEP_ENABLED": "true", "ANSWER_NOT_FILED_ENABLED": "true",
+        "ANSWER_NEAR_TOKENS": "2000", "ANSWER_DOCUMENT_FRONT_CHUNKS": "4", "ANSWER_SCRIPT_PLACES_ENABLED": "true",
+        "IDENTIFIER_LOOKUPS_ENABLED": "true", "READ_WHOLE_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true",
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_ENTRY_SECRET": _ENTRY_SECRET,
+        "REQUEST_DEADLINE_S": "300", "GROUP_STATEMENT_KEY": _ACCESS_KEY, "SITE_TOOL_AUTHOR_GROUPS": "authors",
+        "GOALS_TOKEN": _GOALS_TOKEN, "GOALS_SEARCH_URL": "http://agent", "MANUAL_ACCESS": table,
+    }.items():
+        monkeypatch.setenv(key, value)
+    # What one request sends to Qdrant and to the model: its thread and the agent's task for it share the context.
+    sent_for, played, given = ContextVar("sent_for", default=([], [])), [], set()
+    sent_to_qdrant, sent_to_model = httpx.AsyncClient.send, httpx2.AsyncClient.send
+
+    async def watched_qdrant(self, request, **how):
+        sent_for.get()[0].append((request.method, request.url.path, request.content))
+        return await sent_to_qdrant(self, request, **how)
+
+    async def watched_model(self, request, **how):
+        if str(request.url).startswith(mock_url):
+            sent_for.get()[1].append(request.content.decode())
+        return await sent_to_model(self, request, **how)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", watched_qdrant)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", watched_model)
+    (tmp_path / "tools").mkdir()
+
+    @contextmanager
+    def served(labels, unlabelled=()):
+        """`ask(groups, method, target, body)` against an agent with the limit; each answer is judged before it is returned."""
+        def labels_of(groups, target=""):
+            """None: every label. Others read what a draft gives: it has what every group may read, if the author may."""
+            mine = None if "All" in groups else {label for label, granted_to in granted.items() if groups & granted_to}
+            return mine if target != "/v1/site-draft" else {"everyone"} if mine is None else {"everyone"} & mine
+
+        def readable(groups, target=""):
+            mine = labels_of(groups, target)
+            return {mark for mark, (shelf, _) in marks.items() if mark not in unlabelled and (mine is None or labels[shelf] in mine)}
+
+        def ask(groups, method, target, body=None):
+            sent_for.set(([], []))
+            content = b"" if body is None else json.dumps(body).encode()
+            tag = uuid.uuid4().hex * 2
+            answer = client.request(method, target, content=content, headers={
+                "content-type": "application/json", "X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": tag,
+                docs_pipe.GROUPS_HEADER: docs_pipe.group_statement(
+                    _ACCESS_KEY.encode(), {"groups": [*groups, "authors"]}, target if method == "POST" or "?" in target else f"{target}?",
+                    tag, content, now=time.time(), nonce=uuid.uuid4().hex)})
+            judged(groups, target, content.decode(), answer.text)
+            played.append((method, urlsplit(target).path.partition("ep1.")[0]))
+            return answer
+
+        def judged(groups, target, body, answered):
+            to_qdrant, to_model = sent_for.get()
+            said = (answered + "".join(to_model)).lower()
+            assert "indexed manuals" not in said
+            given.update(mark for mark in marks if mark in "".join(to_model).lower())
+            for mark in marks.keys() - readable(groups, target):
+                assert mark in target + body or mark not in said, (groups, target, body)
+            mine = labels_of(groups, target)
+            condition = ({"must_not": [{"is_empty": {"key": "access_label"}}]} if mine is None
+                         else {"key": "access_label", "match": {"any": sorted(mine)}})
+            for verb, path, sent in to_qdrant:
+                collection, _, what = path.removeprefix("/collections/").partition("/points")
+                sent = json.loads(sent) if sent else {}
+                if "/points" not in path or collection.endswith("__completions") or (
+                        what == "/scroll" and (sent.get("limit"), sent.get("with_payload"), sent.get("filter")) == (1, False, None)):
+                    continue  # records about builds, and whether the collection holds a point at all
+                assert what in ("/query/batch", "/query", "/scroll", "/count") and mine != set(), (verb, path)
+                for level in (one for asked in sent.get("searches", [sent]) for one in _levels(asked)):
+                    assert condition in (level.get("must") or []), (target, body, sent)
+
+        async def _searched(groups, query):
+            async with (httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app_mod.app)) as worker,
+                        goals_service.reading(app_mod.settings, worker) as sources):
+                assert sources.access == app_mod.manual_access and sources.search
+                return await sources.search(query, groups)
+
+        def ask_for_a_goal(groups, query):
+            """The documents that the worker of goals gets for a user, which it shows to whoever may read their labels."""
+            sent_for.set(([], []))
+            hits = client.portal.call(_searched, groups, query)
+            judged(groups, "/v1/search", query, json.dumps(hits))
+            found = {hit["doc_id"].lower() for hit in hits}
+            assert all(hit["labels"] == sorted({labels[marks[mark][0]] for mark in found}) for hit in hits)
+            return found
+
+        with _served(tmp_path / "tools") as runner:
+            monkeypatch.setenv("SITE_TOOLS_URL", str(runner.base_url).rstrip("/"))
+            with _agent(monkeypatch, qdrant_url, mock_url, ACCESS_ALIAS) as client:
+                assert {(method, route.path) for route in app_mod.app.routes for method in route.methods - {"HEAD"}} == (
+                    READS.keys() | READS_NOTHING)
+                for mark, (_, message) in marks.items():  # what the smoke and the runbook's checks send
+                    for group in (None, "g1"):
+                        content, headers = signed("http://agent/v1/search", {"query": message}, group=group)
+                        hits = client.post("/v1/search", content=content, headers=headers).json()["hits"]
+                        assert (mark in {hit["doc_id"].lower() for hit in hits}) is (mark in readable({group or "All"}))
+                yield ask, ask_for_a_goal, readable
+
+    def references(ask):
+        """One reference for each document, as who sees everything finds them."""
+        hits = [hit for _, message in marks.values() for hit in ask({"All"}, "POST", "/v1/search", {"query": message}).json()["hits"]]
+        found = {hit["doc_id"].lower(): hit["reference"] for hit in hits}
+        assert found.keys() == marks.keys()
+        return found
+
+    ingest(first, publish=True)
+    with served(first) as (ask, *_):
+        earlier, before = references(ask), _alias_target(qdrant_url, ACCESS_ALIAS)
+        listed = ask({"All"}, "GET", "/v1/sources?limit=5").json()
+        assert len(listed["sources"]) == 5
+    ingest(second)
+    with served(second) as (ask, *_):
+        current = references(ask)
+        assert len(ask({"All"}, "GET", "/v1/sources?limit=200").json()["sources"]) == len(marks)
+    # Going back to the build before opens the shelf that everybody read there, and the one that the second group did.
+    back = ("rollback", "--to", before, "--access", table)
+    refused, now = _layout_run(qdrant_url, *back, alias=ACCESS_ALIAS), _alias_target(qdrant_url, ACCESS_ALIAS)
+    assert refused.returncode == 4 and ": 3 with the label everyone, 3 with the label team-a. Nothing changed." in refused.stderr
+    assert now not in (None, before)
+    orphan = rnd.choice(sorted(marks))
+    writer = QdrantClient(url=qdrant_url, timeout=30)
+    writer.delete_payload(ACCESS_ALIAS, ["access_label"], points=models.Filter(must=[
+        models.FieldCondition(key="text", match=models.MatchPhrase(phrase=orphan))]), wait=True)
+    writer.close()
+    # What the operator's table is made of.
+    of_label = {label: sorted(mark for mark, (shelf, _) in marks.items() if second[shelf] == label and mark != orphan) for label in second.values()}
+    counted, one = (_layout_run(qdrant_url, "labels", *more, alias=ACCESS_ALIAS).stdout.partition(" ") for more in ((), ("--label", "team-c")))
+    assert (counted[0], json.loads(counted[2])) == ("LABELS", {**{label: len(ones) for label, ones in of_label.items()}, "": 1})
+    assert (one[0], [name.lower() for name in json.loads(one[2])]) == ("DOCUMENTS", of_label["team-c"])
+
+    find = ("def run(reads, words):\n    return ' '.join(row['text'] for row in reads.manuals_search(query=words).rows)", ["manuals_search"])
+    unknown = parse_reference(current[orphan])
+    with served(second, unlabelled={orphan}) as (ask, ask_for_a_goal, readable):
+        nowhere = ask({"All"}, "GET", "/v1/evidence/" + encode_reference(unknown.build_id, str(uuid.uuid4()), unknown.digest))
+        unlisted = ask({"g1"}, "GET", "/v1/sources")
+        assert (nowhere.status_code, unlisted.status_code) == (404, 404)
+        assert ask({"All"}, "GET", f"/v1/sources?cursor={listed['next_cursor']}").content == unlisted.content
+
+        def everything_of(groups):
+            open_to, drawn = readable(groups), random.Random(" ".join(sorted(groups)))
+            swept = ask(groups, "POST", "/v1/where-used", {"name": "COMMON.DATA.SET"}).json()
+            assert (swept["documents"], swept["chunks"]) == (len(open_to), 3 * len(open_to)) and READABLE in swept["coverage"]
+            for mark in marks:
+                assert ask(groups, "GET", f"/v1/evidence/{earlier[mark]}").content == nowhere.content
+                read = ask(groups, "GET", f"/v1/evidence/{current[mark]}")
+                assert read.status_code == 200 if mark in open_to else read.content == nowhere.content
+            for mark in drawn.sample(sorted(marks), 3):
+                message = marks[mark][1]
+                hits = (found := ask(groups, "POST", "/v1/search", {"query": message}).json())["hits"]
+                assert "labels" not in found
+                assert ({hit["doc_id"].lower() for hit in hits} >= {mark}) is (mark in ask_for_a_goal(groups, message)) is (mark in open_to)
+                for question, mode in ((f"What does {message} mean?", "research_mode"),
+                                       (f"Which volume does {mark} name when the storage pool is full?", "tool_research"),
+                                       (f"Write JCL for the storage pool after {message}", "research_mode")):
+                    turn = {"messages": [{"role": "user", "content": "The storage pool is full"}, {"role": "assistant", "content": "Yes."},
+                                         {"role": "user", "content": question}]}
+                    answers = [ask(groups, "POST", "/v1/answer", {"query": question}),
+                               ask(groups, "POST", "/v1/answer", {"query": question, "stream": True}),
+                               ask(groups, "POST", "/v1/chat", turn),
+                               ask(groups, "POST", "/v1/chat/completions", {**turn, "stream": True, mode: True})]
+                    assert {answer.status_code for answer in answers} == {200}
+                    assert all((NO_MANUALS_LINE in answer.text) is (not open_to) for answer in answers)
+            drafted = ask(groups, "POST", "/v1/site-draft", _draft_of("site_find", *find, {"words": "storage pool full"}, words={"kind": "text"}))
+            assert drafted.status_code == 200
+            assert any(mark in drafted.text for mark in marks) is bool(readable(groups, "/v1/site-draft"))
+
+        # All at once: a scope that one request leaves for another is then the wrong one.
+        everybody = ({"All"}, {"g1"}, {"g2"}, {"g3"}, {"g1", "g2", "g3"}, {"strangers"})
+        with ThreadPoolExecutor(len(everybody)) as together:
+            list(together.map(everything_of, everybody))
+    assert set(played) == {(method, path.partition("{")[0]) for method, path in READS} and given
+    assert len(played) == 419
+    assert _layout_run(qdrant_url, *back, "--documents-open-ok", alias=ACCESS_ALIAS).returncode == 0
+    assert _alias_target(qdrant_url, ACCESS_ALIAS) == before
+
+
+def test_going_back_counts_each_document_that_a_group_could_read_there_and_cannot_now(qdrant_url):
+    """ADR-0037. The oracle asks for each document and group by itself. Labels change, documents come, go and get new text, and names repeat."""
+    import random
+
+    from qdrant_client import QdrantClient, models
+    from scripts.airgap import legacy_layout
+    rnd, client, opening = random.Random(37), QdrantClient(url=qdrant_url, timeout=30), 0
+    labels, names = ["everyone", "team-a", "team-b", "unnamed", None], [f"sim-back-{uuid.uuid4().hex[:8]}" for _ in range(2)]
+    for name in names:
+        client.create_collection(name, vectors_config={})
+        for key in ("sha256", "doc_id", "access_label"):
+            client.create_payload_index(name, key, models.PayloadSchemaType.KEYWORD)
+    for _ in range(12):
+        granted = {label: {group for group in "xyz" if rnd.random() < 0.5} for label in labels[:3]}
+        build = [(f"{n:02}-{rnd.randrange(3)}", rnd.choice(labels), f"name-{rnd.randrange(25)}") for n in range(20)]
+        builds = [{one[0]: one for one in (*build, *((f"{rnd.randrange(20):02}-{rnd.randrange(3)}", rnd.choice(labels), f"name-{rnd.randrange(25)}")
+                                                     for _ in range(rnd.randrange(8))))} for _ in range(2)]
+        for name, held in zip(names, builds, strict=True):
+            client.delete(name, models.Filter(), wait=True)
+            client.upsert(name, wait=True, points=[models.PointStruct(id=n, vector={}, payload={
+                "sha256": sha, "doc_id": doc, **({"access_label": label} if label else {})}) for n, (sha, label, doc) in enumerate([*held.values()] * 2)])
+        live, target = builds
+        want: dict[str, set[str]] = {}
+        for sha, label, doc in target.values():
+            twins = [live[sha]] if sha in live else [one for one in live.values() if one[2] == doc]
+            if any(not twins or any(group not in granted.get(twin[1], ()) for twin in twins) for group in granted.get(label, ())):
+                want.setdefault(label, set()).add(sha if sha in live else doc)
+        found = legacy_layout.opened(legacy_layout.Qdrant(qdrant_url, ""), *names, granted)
+        assert found == {label: len(ones) for label, ones in want.items()}
+        opening += sum(found.values())
+    for name in names:
+        client.delete_collection(name)
+    client.close()
+    assert opening > 20

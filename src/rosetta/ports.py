@@ -310,6 +310,10 @@ class AsyncQdrantReader(Protocol):
         requests: list[models.QueryRequest],
     ) -> list[models.QueryResponse]: ...
 
+    async def count(
+        self, collection_name: str, *, count_filter: models.Filter | None = None, exact: bool = True,
+    ) -> models.CountResult: ...
+
     async def close(self) -> None: ...
 
 

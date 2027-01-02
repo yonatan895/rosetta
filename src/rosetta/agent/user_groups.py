@@ -16,6 +16,7 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -39,6 +40,14 @@ CHECK_WITHIN_S: Final = 600.0
 USED_MAX: Final = 20_000
 # What the Pipe may state in place of a list.
 _STATED_CAUSES: Final = frozenset({"lookup_failed", "ambiguous_name", "too_long"})
+
+
+def statement(key: bytes, groups: Iterable[str], path: str, body: bytes, *, audit_tag: str = "") -> str:
+    """The header for one request of a process that holds the key, as the docs Pipe writes it for a user."""
+    stated = base64.urlsafe_b64encode(json.dumps({"groups": sorted(groups)}).encode()).decode("ascii")
+    stamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    signed = signature(key, stamp, nonce, path, audit_tag, hashlib.sha256(body).hexdigest(), stated)
+    return f"{VERSION}.{stamp}.{nonce}.{stated}.{signed}"
 
 
 @dataclass(frozen=True)

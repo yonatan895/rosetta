@@ -10,13 +10,17 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, field_validator
 from qdrant_client import models
 
 from rosetta.config import Settings
 from rosetta.ingest.context import CONTEXT_PROMPT_VERSION
-from rosetta.ports import AsyncQdrantReader, QdrantPoints, QdrantReader
+from rosetta.ports import QdrantPoints, QdrantReader
+
+if TYPE_CHECKING:
+    from rosetta.retrieve.index_door import ControlReader
 
 MANIFEST_SCHEMA_VERSION = 1
 
@@ -387,7 +391,7 @@ def rekey_manifest(
 
 
 async def read_manifest_record_async(
-    async_client: AsyncQdrantReader, completions_collection: str
+    async_client: ControlReader, completions_collection: str
 ) -> StoredManifest | None:
     """Async `read_manifest_record` for serving. Never raises on stored content;
     transport errors propagate so the caller reports `unknown`."""
@@ -405,7 +409,7 @@ async def read_manifest_record_async(
 
 
 async def serving_outcome(
-    async_client: AsyncQdrantReader,
+    async_client: ControlReader,
     settings: Settings,
     completions_collection: str,
     rules_v: str,
@@ -429,7 +433,7 @@ async def serving_outcome(
 
 
 async def resolve_serving_generation(
-    async_client: AsyncQdrantReader,
+    async_client: ControlReader,
     settings: Settings,
     rules_v: str,
 ) -> tuple[str | None, str, list[str]]:

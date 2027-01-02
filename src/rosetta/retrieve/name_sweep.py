@@ -35,13 +35,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from qdrant_client import models
 
-from rosetta.ports import maybe_await
 from rosetta.retrieve.name_phrase import phrase_filter
 from rosetta.retrieve.query import hit_from_payload
 from rosetta.zos_names import MVS_DSN_MAX, MVS_MEMBER, MVS_NAME_RE
 
 if TYPE_CHECKING:
-    from rosetta.ports import AsyncQdrantReader, QdrantReader
+    from rosetta.retrieve.index_door import PassageReader
 
 # Points one scroll page asks for; the registered ceilings bound the pages and the points.
 SCROLL_PAGE = 128
@@ -221,7 +220,7 @@ def _group(matches: list[SweepMatch]) -> tuple[SweepGroup, ...]:
 
 
 async def sweep(
-    client: AsyncQdrantReader | QdrantReader,
+    client: PassageReader,
     collection: str,
     name: str,
     limits: SweepLimits,
@@ -258,10 +257,10 @@ async def sweep(
             break
         try:
             records, offset = await asyncio.wait_for(
-                maybe_await(client.scroll(
+                client.scroll(
                     collection, scroll_filter=flt, limit=min(SCROLL_PAGE, room),
                     with_payload=PAYLOAD_FIELDS, offset=offset,
-                )),
+                ),
                 remaining,
             )
         except TimeoutError:

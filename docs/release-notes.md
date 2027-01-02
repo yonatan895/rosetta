@@ -5158,3 +5158,11 @@ Nothing is removed from the extension surface.
 - Something else needs a new number, with one release of notice before it. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-01 A site can say which groups read which manuals
+
+- `MANUAL_ACCESS_FILE` names a file that gives each [access label](ingest.md#access-labels) its Open WebUI groups ([runbook](deploy.md#manual-access)). Off by default: every user reads every document, and you do nothing.
+- Once it is on, take the service away from the limited groups before you go back to a release without this key.
+- `sh scripts/airgap/retire_legacy.sh` has the new option `--documents-open-ok`.
+
+Nothing is removed from the extension surface.

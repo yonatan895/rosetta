@@ -11,6 +11,8 @@ import sys
 
 import httpx2
 
+from rosetta.tools.signed import signed
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -20,8 +22,9 @@ def main() -> int:
     parser.add_argument("--min-hits", type=int, default=1)
     args = parser.parse_args()
 
-    resp = httpx2.post(f"{args.url.rstrip('/')}/v1/search",
-                      json={"query": args.query, "limit": 8}, timeout=30)
+    url = f"{args.url.rstrip('/')}/v1/search"
+    content, headers = signed(url, {"query": args.query, "limit": 8})
+    resp = httpx2.post(url, content=content, headers=headers, timeout=30)
     resp.raise_for_status()
     hits = resp.json()["hits"]
     blob = "\n".join(

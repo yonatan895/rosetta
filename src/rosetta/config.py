@@ -30,6 +30,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from rosetta import limits
 from rosetta.levels import depth_effort
+from rosetta.manual_access_file import load_json as load_manual_access
 from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
@@ -1299,6 +1300,17 @@ class Settings(BaseSettings):
                 raise ValueError("ZOS_SYSTEMS is not the list the deployment renders") from None
         return value
 
+    @field_validator("manual_access")
+    @classmethod
+    def _manual_access(cls, value: str) -> str:
+        """Empty, or the JSON manual_access_file.py printed on the bastion, by the same rules."""
+        if value:
+            try:
+                load_manual_access(value)
+            except (ValueError, RecursionError):
+                raise ValueError("MANUAL_ACCESS is not the list the deployment renders") from None
+        return value
+
     @field_validator("tool_research_site_map")
     @classmethod
     def _site_map(cls, value: str) -> str:
@@ -1387,6 +1399,9 @@ class Settings(BaseSettings):
     # connector for each z/OS service user, which takes the place of the one base URL and token above.
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.
     zos_systems: str = ""
+    # Which groups read which manuals (rosetta/manual_access_file.py, ADR-0037), from the site's own file
+    # (MANUAL_ACCESS_FILE) as one line of JSON. Empty: every user may read every document. Never logged.
+    manual_access: str = ""
     # Goals (ADR-0029). The agent hands each order about one to the worker at this URL, with the token that both hold; without a URL
     # there are none. The other two are read by the worker only: its log, with a file beside it for each later form of the rows
     # (goals/log.py), and the agent's address for the search of the manuals.

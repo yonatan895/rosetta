@@ -35,6 +35,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with config_file.py'),
     ('src/rosetta/gateways/splunk_catalogue.py', 'import rosetta'):
         (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with splunk_file.py'),
+    ('src/rosetta/manual_access_file.py', 'import rosetta'):
+        (None, 'only inside the package; common.sh runs the plain file, with site_map.py beside it'),
     ('scripts/devkit/install.sh', '$KIT/image_manifest.py'):
         ('scripts/airgap/image_manifest.py', 'the kit copy scripts/devkit/pack.sh makes of it'),
     ('scripts/gap/import_release.sh', 'bootstrap.sh'):

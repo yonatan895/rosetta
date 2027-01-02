@@ -21,11 +21,11 @@ from typing import TYPE_CHECKING, Literal
 from rosetta.agent import chat_topic
 from rosetta.agent.answer import names_subject
 from rosetta.agent.answer_expand import POSITION_FIELD
-from rosetta.agent.core_ports import StoredChunkReader
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.regexes import DOCNO_RE
 from rosetta.retrieve.filters import build_scope_filter, parse_query
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
 from rosetta.zos_names import names_apart
 
@@ -89,7 +89,7 @@ def named_document(texts: Iterable[str | None]) -> NamedDocument | None:
 
 
 async def _first_chunks(
-    reader: StoredChunkReader, settings: Settings, named: NamedDocument,
+    reader: PassageReader, settings: Settings, named: NamedDocument,
     product: str | None, version: str | None,
 ) -> list[models.Record]:
     """One read of every point of the named documents in the request's scope that is among the
@@ -131,7 +131,7 @@ def _refusal(records: Sequence[models.Record], named: NamedDocument, count: int)
 
 
 async def read_front(
-    reader: StoredChunkReader | None, settings: Settings, hits: list[SearchHit],
+    reader: PassageReader | None, settings: Settings, hits: list[SearchHit],
     named: NamedDocument, *, product: str | None, version: str | None,
 ) -> tuple[list[SearchHit], FrontOutcome]:
     """The hits, then the named document's first chunks that are not among them, in reading

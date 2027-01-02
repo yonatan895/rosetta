@@ -233,6 +233,16 @@ async def test_every_other_question_keeps_its_excerpts_and_what_the_turn_says_of
     assert _LINE in output.answer
 
 
+@pytest.mark.parametrize("alone", [True, False])
+def test_while_readers_are_limited_absence_is_claimed_of_what_the_user_may_read(alone):
+    """It would be false of the index, and would tell that there is more (ADR-0037)."""
+    found = not_filed.NotFiled(checked=1, names=("ZZQ711I",), limited=True)
+    assert found.line() == "Not in the manuals you can read: ZZQ711I."
+    told = found.refusal(alone=alone)
+    assert told.startswith("Not in the manuals you can read: ZZQ711I. Code searched every page of the manuals you can read ")
+    assert "index" not in told
+
+
 @pytest.mark.anyio
 async def test_a_follow_up_keeps_its_excerpts_and_the_refusal_of_the_question_it_leans_on():
     messages = [ChatMessage(role="user", content="What does ZZQ711I mean?"),

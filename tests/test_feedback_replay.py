@@ -414,7 +414,7 @@ def test_the_replaying_agent_records_nothing_and_reads_no_live_source():
                              "ZOWE_MCP_AUTH_TOKEN": "t", "TOOL_RESEARCH_TOOLS": "dataset_read",
                              "SITE_TOOLS_URL": "http://t", "SITE_TOOL_GROUPS": "ops", "SITE_TOOL_AUTHOR_GROUPS": "ops",
                              "OTEL_EXPORTER_OTLP_ENDPOINT": "http://o", "CALLER_MODEL_KEYS_ENABLED": "true",
-                             "LLM_MODELS": "{}", "QDRANT_URL": "http://q"})
+                             "LLM_MODELS": "{}", "QDRANT_URL": "http://q", "MANUAL_ACCESS": "{}"})
     assert env == {"FEEDBACK_ENABLED": "false", "METRICS_ENABLED": "false", "ZOWE_MCP_ENABLED": "false",
                    "TOOL_RESEARCH_ENABLED": "false", "LOG_LEVEL": "WARNING", "LLM_MODELS": "{}",
                    "QDRANT_URL": "http://q"}

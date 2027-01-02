@@ -1,5 +1,6 @@
 """One access label per document, read from `access-labels.conf` in the corpus root and stored on
-every chunk (docs/ingest.md#access-labels). A label protects nothing: no read path looks at it.
+every chunk (docs/ingest.md#access-labels). A label protects nothing until the site's file says who
+may read which (docs/deploy.md#manual-access).
 
 Not a rule module: `payload.point_payload` stores the default, and `apply` is the only writer of
 any other label, on a build that is not sealed yet.

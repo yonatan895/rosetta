@@ -132,8 +132,9 @@ HAND_JOB = "by-hand"
 # research. Each switch is set off and every other variable of its family (a tool list,
 # an endpoint, a Secret, a key) is removed, so no setting that depends on the switch is left
 # to fail validation or to be compared. Trace export is off by removing its family, and so are the
-# models after the first (the night asks the first, and one start counts one call) and the check of
-# a user's groups: the night's requests have no signed-in user. Research
+# models after the first (the night asks the first, and one start counts one call), the check of
+# a user's groups and the limit of who may read what: the night's requests have no signed-in user, and
+# it reads every document for its operator. Research
 # mode stays as served: it adds model calls only to a request that asks for it, and the
 # night's requests never do.
 CHILD_SWITCHES = {
@@ -145,7 +146,7 @@ CHILD_SWITCHES = {
 # The night asks for no user, so its agent process keeps the site's model key.
 CHILD_FAMILIES = ("FEEDBACK_", "METRICS_", "ZOWE_MCP_", "TOOL_RESEARCH_", "SITE_TOOL",
                   "OTEL_EXPORTER_OTLP_", "LLM_MODELS", "GROUP_STATEMENT_", "PREVIOUS_GROUP_STATEMENT_",
-                  "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
+                  "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY", "MANUAL_ACCESS")
 
 VERDICTS = ("pass", "fail")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "abort", "other")
@@ -1900,12 +1901,13 @@ class SiteIdentity:
         from rosetta.agent.serving import ServingGate
         from rosetta.ingest.rules_version import extraction_rules_version
         from rosetta.qdrant_clients import new_async_qdrant_client
+        from rosetta.retrieve.index_door import IndexDoor
 
         async def read() -> Any:
             client = new_async_qdrant_client(self._settings)
             try:
                 return await ServingGate(0.0).generation(
-                    client, self._settings, extraction_rules_version(), fresh=True)
+                    IndexDoor(client).control(), self._settings, extraction_rules_version(), fresh=True)
             finally:
                 await client.close()
 

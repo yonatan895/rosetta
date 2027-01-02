@@ -409,13 +409,14 @@ async def _one_config(cfg: dict) -> dict:
     import httpx
 
     from rosetta.agent import app as app_mod
+    from rosetta.retrieve.index_door import IndexDoor
     from tests.fakes import ServingGateFake
 
     calls = Calls(cfg["delays"])
     env = {**_base_env(), **cfg["env"]}
     saved_env = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
-    seams = ("serving_gate", "llm", "tokenizer", "embedder", "reranker", "qdrant")
+    seams = ("serving_gate", "llm", "tokenizer", "embedder", "reranker", "door")
     saved_seams = {name: getattr(app_mod, name, None) for name in seams}
     app_mod.serving_gate = ServingGateFake()
     rng = random.Random(f"answer:{cfg['seed']}")
@@ -431,8 +432,8 @@ async def _one_config(cfg: dict) -> dict:
                                                   cfg["count_stuck"])
             app_mod.embedder = CountingEmbedder(calls, 8)
             app_mod.reranker = CountingReranker(calls) if cfg["rerank"] else None
-            app_mod.qdrant = make_store(calls, max(2 * settings.answer_hit_limit, 16),
-                                        cfg["chunk_chars"], cfg["seed"])
+            app_mod.door = IndexDoor(make_store(calls, max(2 * settings.answer_hit_limit, 16),
+                                                cfg["chunk_chars"], cfg["seed"]))
             transport = httpx.ASGITransport(app=app_mod.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
                 body = _body(cfg["route"], cfg["prior_turns"], settings.chat_max_prior_turn_chars,

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from qdrant_client import models
 
+from rosetta.agent.manual_access import READABLE
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.ingest.qdrant_io import (
     TEXT_PHRASE_FIELD,
@@ -32,7 +33,7 @@ from rosetta.retrieve.name_sweep import (
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
-    from rosetta.ports import AsyncQdrantReader
+    from rosetta.retrieve.index_door import ControlReader
 
 PATH = "/v1/where-used"
 # The refusals before any scroll (client text: the maintainer approves it): the served
@@ -131,7 +132,7 @@ def _as_ingest_builds(params: object) -> bool:
     )
 
 
-async def phrase_index_state(qdrant: AsyncQdrantReader, collection: str) -> SweepIndex:
+async def phrase_index_state(qdrant: ControlReader, collection: str) -> SweepIndex:
     """The phrase index of the physical collection as its server config reports it. Only
     `present` lets a sweep run."""
     try:
@@ -148,11 +149,12 @@ async def phrase_index_state(qdrant: AsyncQdrantReader, collection: str) -> Swee
     return "other"
 
 
-def response(request_id: str, result: SweepResult) -> WhereUsedResponse:
+def response(request_id: str, result: SweepResult, *, limited: bool) -> WhereUsedResponse:
+    searched = coverage_line(result)
     return WhereUsedResponse(
         request_id=request_id,
         name=result.name,
-        coverage=coverage_line(result),
+        coverage=searched.replace(" in scope", f" in scope of {READABLE}") if limited else searched,
         complete=result.cut == "none",
         cut=result.cut,
         chunks=result.chunks,

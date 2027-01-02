@@ -57,6 +57,8 @@ ERROR_MESSAGES: dict[str, str] = {
     "upstream_error": "The documentation service could not complete this request. "
                       "Retry in a moment.",
     "model_timeout": "The reasoning model did not respond in time. Retry in a moment.",
+    "rights_unproven": "Your rights to the manuals could not be checked, so this question was not answered. "
+                       "Ask again. If it stays, tell the operators of Rosetta.",
     "deadline_exceeded": "The request took longer than the service allows. "
                          "Retry, or ask a narrower question.",
     "overloaded": "The documentation service is at capacity. Retry in a moment.",
@@ -1967,6 +1969,7 @@ class Pipe:
 
         shown = _CitationsFilter()
         verdict: str | None = None  # stated already, before the wait for a summary
+        stated_again = False
         started, turn_s = time.monotonic(), _turn_seconds()
         steps: set[str] = set()
         final: dict[str, Any] = {}
@@ -2000,7 +2003,12 @@ class Pipe:
                                 raw += chunk
                                 if len(raw) > ERROR_BODY_MAX_BYTES:
                                     break
-                            raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
+                            refused = _envelope_text(raw[:ERROR_BODY_MAX_BYTES])
+                            if refused == ERROR_MESSAGES["rights_unproven"] and not stated_again:
+                                # Refused before any work. Once more, with the groups read and signed anew.
+                                stated_again = True
+                                continue
+                            raise _Failure(refused, incomplete=False)
                         lines = response.aiter_lines()
                         async for delta in _deltas(lines if end is None else _within(lines, end), final,
                                                    agent_list, step,

@@ -527,7 +527,7 @@ GROUP_STATEMENT_SECRET = "rag-group-statement"
 # What decides by the user's groups: a key here that is neither empty nor `false` needs the statement.
 # common.sh GROUP_STATEMENT_USERS is the same list.
 GROUP_STATEMENT_USERS = ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED", "DEPARTMENT_KEY_GROUPS",
-                         "SITE_TOOL_AUTHOR_GROUPS")
+                         "SITE_TOOL_AUTHOR_GROUPS", "MANUAL_ACCESS_FILE")
 
 
 def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:

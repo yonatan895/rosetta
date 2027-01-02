@@ -15,14 +15,13 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from rosetta.agent.answer import priced_excerpt_tokens
 from rosetta.agent.answer_expand import POSITION_FIELD, ScopeCheck, positioned_revisions
-from rosetta.agent.core_ports import StoredChunkReader
 from rosetta.config import Settings
 from rosetta.logs import error_type, json_log
-from rosetta.ports import BatchReader
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
 
 log = logging.getLogger(__name__)
@@ -87,7 +86,7 @@ def _log_no_positions(collection: str) -> None:
 
 
 async def _places(
-    reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit],
+    reader: PassageReader, collection: str, hits: Sequence[SearchHit],
 ) -> list[_Place]:
     """The hits whose document stores the reading position on every point."""
     records = await reader.retrieve(
@@ -116,7 +115,7 @@ def _ranges(places: Sequence[_Place]) -> list[tuple[str, int, int]]:
 
 
 async def _scores(
-    scorer: BatchReader, collection: str, vectors: Sequence[list[float]], places: Sequence[_Place],
+    scorer: PassageReader, collection: str, vectors: Sequence[list[float]], places: Sequence[_Place],
     held: Sequence[str],
 ) -> dict[str, tuple[float, dict[str, Any]]]:
     """Each candidate's best score over the question's vectors (a split or anchored question has
@@ -173,7 +172,7 @@ def _candidates(
 
 
 async def _take(
-    reader: StoredChunkReader, collection: str, ordered: Sequence[_Candidate], budget: int,
+    reader: PassageReader, collection: str, ordered: Sequence[_Candidate], budget: int,
 ) -> tuple[list[tuple[_Candidate, SearchHit]], int]:
     """The candidates that fit, best first, one that does not is passed over; and their tokens, by
     the packer's own estimate of a whole excerpt."""
@@ -200,7 +199,7 @@ async def _take(
 
 
 async def add_near(
-    reader: StoredChunkReader | None, settings: Settings, hits: list[SearchHit],
+    reader: PassageReader | None, settings: Settings, hits: list[SearchHit],
     vectors: Sequence[list[float]], *, product: str | None, version: str | None,
 ) -> tuple[list[SearchHit], NearOutcome]:
     """The hits, then the chosen passages in reading order, document by document in the order of
@@ -224,7 +223,7 @@ async def add_near(
                 _log_no_positions(collection)
                 return hits, NearOutcome("skipped", reason="no_positions")
             scored = await _scores(
-                cast(BatchReader, reader), collection, vectors, places, [hit.chunk_id for hit in hits])
+                reader, collection, vectors, places, [hit.chunk_id for hit in hits])
             ordered = _candidates(scored, places, product, version)
             taken, tokens = await _take(reader, collection, ordered, settings.answer_near_tokens)
     except TimeoutError:

@@ -17,11 +17,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from rosetta.agent.answer import names_identifier
-from rosetta.agent.core_ports import StoredChunkReader
 from rosetta.config import Settings
 from rosetta.ingest.chunk import make_chunk_id
 from rosetta.logs import error_type
 from rosetta.retrieve.filters import QueryIdentifiers, build_scope_filter, parse_query
+from rosetta.retrieve.index_door import PassageReader
 from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
 
 if TYPE_CHECKING:
@@ -379,7 +379,7 @@ class ScopeCheck:
 
 
 async def _page_window(
-    reader: StoredChunkReader, collection: str, source_rev: str, page: int,
+    reader: PassageReader, collection: str, source_rev: str, page: int,
 ) -> _Window:
     """Every stored chunk of the revision starting within PAGE_WINDOW pages of 'page'."""
     from qdrant_client import models
@@ -407,7 +407,7 @@ def _identities(records: Sequence[models.Record]) -> dict[str, tuple[str, int]]:
 
 
 async def _lookup(
-    reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit],
+    reader: PassageReader, collection: str, hits: Sequence[SearchHit],
 ) -> tuple[dict[str, tuple[str, int]], dict[tuple[str, int], _Window]]:
     """The hits' identity fields, then one concurrent scroll per distinct
     (source_rev, page): at most 1 + len(hits) reads."""
@@ -439,7 +439,7 @@ def _window_sides(settings: Settings) -> tuple[int, int]:
 
 
 async def positioned_revisions(
-    reader: StoredChunkReader, collection: str, revisions: Sequence[str],
+    reader: PassageReader, collection: str, revisions: Sequence[str],
 ) -> set[str]:
     """The source revisions every point of which stores the reading position: one read each,
     concurrently, for a point without it."""
@@ -463,7 +463,7 @@ async def positioned_revisions(
 
 
 async def _window_lookup(
-    reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit], sides: tuple[int, int],
+    reader: PassageReader, collection: str, hits: Sequence[SearchHit], sides: tuple[int, int],
     windowed: int,
 ) -> _WindowLookup:
     """The hits' identity fields and stored positions; then, per distinct document of a
@@ -635,7 +635,7 @@ def _walk_run(
 
 
 async def _expand_with_window(
-    reader: StoredChunkReader, settings: Settings, hits: list[SearchHit], *,
+    reader: PassageReader, settings: Settings, hits: list[SearchHit], *,
     product: str | None, version: str | None, named: Sequence[QueryIdentifiers | None],
 ) -> tuple[list[SearchHit], ExpandOutcome]:
     """Window mode: the reading window for each of the first answer_window_hits hits (packing
@@ -680,7 +680,7 @@ async def _expand_with_window(
 
 
 async def expand_hits(
-    reader: StoredChunkReader | None, settings: Settings, hits: list[SearchHit], *,
+    reader: PassageReader | None, settings: Settings, hits: list[SearchHit], *,
     product: str | None, version: str | None, query: str, anchor: str | None = None,
     followup_queries: Mapping[str, str] | None = None,
 ) -> tuple[list[SearchHit], ExpandOutcome]:

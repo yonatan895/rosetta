@@ -32,6 +32,7 @@ from rosetta.retrieve.filters import (
     build_scope_filter,
     parse_query,
 )
+from rosetta.retrieve.index_door import IndexDoor, Scope
 from rosetta.retrieve.name_phrase import dataset_names
 from rosetta.retrieve.query import (
     CITE_HEADING_MAX_CHARS,
@@ -714,17 +715,25 @@ def test_identifier_lookup_is_exact_scoped_and_puts_the_entry_first():
             return [([99], [1.0]) for _ in queries]
 
     points = [
-        _stored(1, f"ZZQ150I\nExplanation: other\n{_RUNNING_HEADER}", message_ids=["ZZQ100I"]),
-        _stored(2, f"{_RUNNING_HEADER}\nZZQ100I\nExplanation: original text", message_ids=["ZZQ100I"]),
+        _stored(1, f"ZZQ150I\nExplanation: other\n{_RUNNING_HEADER}", message_ids=["ZZQ100I"], access_label="team-a"),
+        _stored(2, f"{_RUNNING_HEADER}\nZZQ100I\nExplanation: original text", message_ids=["ZZQ100I"], access_label="team-a"),
         _stored(3, "ZZQ200I\nExplanation: original text", message_ids=["ZZQ200I"]),
         _stored(4, "ZZQ100I\nExplanation: older release", version="2.4", message_ids=["ZZQ100I"]),
         _stored(5, "Unannotated prose naming ZZQ300I in passing."),
         _stored(6, "ABEND S0C4 explanation, original text", system_codes=["0C4"]),
     ]
 
-    async def run(identifiers, text, embedder=None):
-        return _ids(await identifier_lookup(await _async_client(points), embedder or FakeEmbedder(), "c", identifiers, text, **_SCOPE))
+    async def found(identifiers, text, embedder=None, scope=None):
+        passages = IndexDoor(await _async_client(points)).passages(scope or Scope.no_limit())
+        return await identifier_lookup(passages, embedder or FakeEmbedder(), "c", identifiers, text, **_SCOPE)
 
+    async def run(*asked):
+        return _ids(await found(*asked))
+
+    # The raw score by words says how many passages hold the identifier, so a limited reader gets none.
+    scores = [{hit.score for hit in asyncio.run(found(QueryIdentifiers(message_ids=["ZZQ100I"]), "ZZQ100I", None, scope))}
+              for scope in (Scope.no_limit(), Scope(limited=True, labels=frozenset({"team-a"})))]
+    assert 0.0 not in scores[0] and scores[1] == {0.0}
     assert asyncio.run(run(QueryIdentifiers(message_ids=["ZZQ100I"]), "ZZQ100I")) == ["2", "1"]  # in scope, carrying it, entry first
     assert asyncio.run(run(QueryIdentifiers(message_ids=["ZZQ300I"]), "ZZQ300I")) == []  # no relaxed retry: a mention is not an entry
     # The BM25 leg cannot reach a chunk that spells the code S0C4: the filtered read does.
@@ -773,7 +782,7 @@ def test_lookups_supply_every_documented_identifier_of_a_pasted_log():
     assert len(log) > settings.query_max_chars
 
     async def run():
-        client, embedder = await _async_client(points), FakeEmbedder()
+        client, embedder = IndexDoor(await _async_client(points)).passages(Scope.no_limit()), FakeEmbedder()
 
         async def lookup(identifiers, text, *, product, version, settings):
             return await identifier_lookup(client, embedder, "c", identifiers, text, product=product, version=version)

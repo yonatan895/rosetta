@@ -30,7 +30,7 @@ from rosetta.ingest.retirement import (
     tombstone_point_id,
 )
 from rosetta.logs import json_log
-from rosetta.ports import AsyncQdrantReader
+from rosetta.retrieve.index_door import ControlReader
 
 log = logging.getLogger("agent.serving")
 
@@ -60,7 +60,7 @@ class ServingGeneration:
 
 
 async def resolve_published_generation(
-    client: AsyncQdrantReader, settings: Settings, rules_v: str,
+    client: ControlReader, settings: Settings, rules_v: str,
 ) -> ServingGeneration:
     """Validate representation and immutable publication before caching a target."""
     physical, outcome, details = await resolve_representation_generation(client, settings, rules_v)
@@ -130,7 +130,7 @@ class ServingGate:
 
     async def generation(
         self,
-        client: AsyncQdrantReader,
+        client: ControlReader,
         settings: Settings,
         rules_v: str,
         *,

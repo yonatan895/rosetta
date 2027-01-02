@@ -67,7 +67,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "zowe_mcp_program_reader",
     "zowe_mcp_java_reader", "zowe_mcp_program_map", "zowe_mcp_program_c",
     # Whose turns may use a live source: they decide what such a turn read.
-    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "site_tool_groups", "zos_systems",
+    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "site_tool_groups", "zos_systems", "manual_access",
     # Prompt, packing and the model call.
     "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
@@ -159,7 +159,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
 # Addresses that say by being set whether answers have a source: that one is set counts, and not which.
 SET_OR_NOT: Final[frozenset[str]] = frozenset({"site_tools_url"})
 # Of ANSWER_SETTINGS, these count only while they are set, so that the digest of a site without them stays as it was.
-WHILE_SET: Final[frozenset[str]] = frozenset({"site_tool_groups"})
+WHILE_SET: Final[frozenset[str]] = frozenset({"site_tool_groups", "manual_access"})
 
 
 def unclassed_settings(names: Iterable[str]) -> list[str]:
