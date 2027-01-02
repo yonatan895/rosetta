@@ -3,7 +3,6 @@
 A gateway lets the Docs chat read one team system, Splunk or GitLab, read-only. Each is a small server of this
 repository in a pod of its own on the agent image, and is off by default. How to switch the
 [Splunk](deploy.md#splunk-gateway-deploy) or the [GitLab](deploy.md#gitlab-gateway-deploy) gateway on, step by step, is in deploy.md.
-This document says what goes into a gateway's configuration file, what a gateway answers and logs, and its limits.
 
 One caller reaches a gateway: the agent, in its [tool research](deploy.md#owui-tool-research). Open WebUI has no way to one
 ([ADR-0010](adr/0010-team-tools-on-open-webui.md#amendment-accepted-2026-12-28-one-agent-no-team-model), decided 2026-12-27).
@@ -236,7 +235,14 @@ The searches of an [investigation](agent.md#investigation) start only while one 
 - <a id="splunk-job-numbers"></a>`job_number`: the field with SMF30JNM, the job number of JES. `smf_job_steps` and `smf_failed_steps` then show it, and `smf_jobs_by_program` shows one row for each job, with `different_job_numbers` and `last_job_number`. A record without a number counts
   as `unknown`. JES uses numbers again, so a run is the name, the number and the time together;
 - <a id="splunk-step-system"></a>`system`: the field with SMF30SID, the system a step ran on. The three searches over steps then show it, and `smf_jobs_by_program` counts a job for each system. A question that names no z/OS system
-  is then [read first where the rows show the job](agent.md#several-zos-systems). Where the field holds another name than the systems file, give that one as `other_names` in the [site map](deploy.md#site-map). At a site with several systems the model is told of a row without it that it does not show the system.
+  is then [read first where the rows show the job](agent.md#several-zos-systems). Where the field holds another name than the systems file, give that one as `other_names` in the [site map](deploy.md#site-map). At a site with several systems the model is told of a row without it that it does not show the system;
+- `job_end_value`, `started` and `bad_code_from`, for the searches over whole jobs.
+
+<a id="splunk-whole-jobs"></a>
+**Whole jobs.** `job_end_value`, what `subtype` holds for a job end (SMF writes `5`), turns on two more searches: the runs of one job, and the jobs that ended badly, how often and on how many days. Bad is an abend in any step, or a code from the number on that the question gives,
+else from `bad_code_from`; the answer names it. `started` is the field with the start (SMF30SIT, SMF30STD).
+
+A job-end record holds only the last step's code (SA38-0667-09, pages 296 and 297), so the step ends are read too and the highest code is shown. Without `job_number` and `system`, runs of one name at the same time or on several systems are mixed. `good_code` makes both searches faster. First ask for a job whose failed run you know.
 
 <a id="splunk-step-names"></a>
 **Step names in a procedure.** `step` is meant for the field with SMF30STM, the name on `EXEC PGM=`, and `procstep` for SMF30PSN, the step of the job that called the procedure, blank outside one (z/OS 2.2 MVS SMF,
@@ -247,11 +253,10 @@ SA38-0667-09, pages 293 and 294). The rows show them as `step` and `calling_step
 **Data set use.** When both `SMF14_15` and `SMF62_64` give `system`, the field with the system's id, the search for jobs that used a data set also shows the system, and a second search tells which data sets a job used. A row says
 `input`, `output`, `vsam_open` or `vsam_open_unconfirmed`. The last means only that a VSAM file was asked for; to confirm opens, `opened` names the field that says that an open worked and `opened_value` what it holds then (`1`).
 
-All generations of a group count under its base name, and temporary data sets as `temporary`. Every answer says what it cannot see: VSAM files opened before the window, other files not closed in it, z/OS UNIX files, Db2 tables, files opened by
-system tasks, and the step and program of the job. SMF 14 and 15 records hold those two (behind a driver such as IKJEFT01 that is the driver), SMF 62 records do not (wording proposed 2026-12-24). First ask for a data set and a job whose use you know: a wrong field name, or a `record_type` written otherwise than `14` or `014`, finds nothing and gives no error.
+All generations of a group count under its base name, and temporary data sets as `temporary`. Every answer says what it cannot see. First ask for a data set and a job whose use you know: a wrong field name, or a `record_type` written otherwise than `14` or `014`, finds nothing and gives no error.
 
 <a id="splunk-step-ends"></a>
-**When a search over SMF 30 finds nothing,** the gateway asks for any step end of the last day, unless it found one in the last ten minutes. When there is none, the answer says that the names or the SMF feed need a check; when it could not ask, the answer says that.
+**When a search over SMF 30 finds nothing,** the gateway looks for any step end (for whole jobs: job end) of the last day, unless it found one in the last ten minutes. The answer says when there is none, so that the names or the SMF feed need a check, and when it could not look.
 
 <a id="splunk-agent-templates"></a>
 **Templates for the agent** have `"offer_to_agent": true`; every member of `SPLUNK_TOOL_GROUPS` can then read what they return. A template without it is checked at the start and offered to nobody. A marked template needs:
@@ -275,7 +280,7 @@ More choices are harder for a model: after adding some, run the [tool qualificat
 ### The general search
 
 `splunk_explore` answers questions that no template answers. The model chooses a form, a source, filters and a time range; the gateway writes the search, and refuses one that would read too much. The forms are `rows`, `top` (the largest groups), `over_time`, `seen` (first and last), `compare` (two time ranges)
-and `around` (what sources hold around one moment). Only the agent gets it, only when the file has a `catalogue` and `TOOL_RESEARCH_TOOLS` names `splunk_explore` beside `splunk_search`. Both are off by default.
+and `around` (what sources hold around one moment). Only the agent gets it, only when the file has a `catalogue` and `TOOL_RESEARCH_TOOLS` names `splunk_explore` beside `splunk_search`.
 
 `compare` does not notice a feed that stopped for a part of a time range, and without `system_field` (below) only one that was silent altogether. So jobs that it shows as gone may only be missing records.
 
@@ -331,7 +336,7 @@ Where the Python packages are missing, as on a bastion, `airgap:validate` checks
 whole gateway file by the same rules and names the wrong template.
 
 The allowed indexes and macros come from `--config FILE`, else from the input, else from the pod's file; without any of them it says that they were not checked.
-- With `--run`, in the gateway pod, it goes by the deployed configuration, so a new index or macro must be allowed there first. It runs each `example` once through Splunk and prints rows and seconds. These searches count for the Splunk user. A counting template needs a short range, because it makes several searches.
+- With `--run`, in the gateway pod, it goes by the deployed configuration, so a new index or macro must be allowed there first. It runs each `example` once through Splunk and prints rows and seconds. A counting template needs a short range, because it makes several searches.
 - With `--run --compare SLOW.json` it runs templates of the same names in a slower form that you trust, and prints the rows lost and added. Equal rows for one example prove that example only.
 
 It ends with 0 when all is right, 1 when something is wrong, lost or did not run, 2 when the input could not be read. Rows go to the screen only and to no log; treat that screen as Splunk data.
@@ -349,6 +354,7 @@ It ends with 0 when all is right, 1 when something is wrong, lost or did not run
 | `splunk.search_prefix` | Whether the search works with or without `search` in front; on `prefix_mismatch` set the other value of `search_prefix` |
 | `splunk.composed_search` | A search such as a user's runs, and its rows are found |
 | `splunk.smf_step_ends` | With SMF 30 names: the last day has a step end. `no_step_ends`: check `sourcetype`, `subtype` and `subtype_value`; `no_records`: the index has nothing |
+| `splunk.smf_job_ends` | With `job_end_value`: the same for a job end with a code. `no_job_ends`: check `job_end_value`, `completion` and `abend` |
 | `splunk.agent_templates` | The `example` of every template marked for the agent runs |
 
 When `splunk.initialize` or `splunk.startup_check` fails, the checks after it are `inconclusive` with `not_reached`.

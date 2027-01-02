@@ -14,6 +14,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from rosetta.gateways import common, smf, splunk, splunk_check, splunk_file, splunk_probe
+from tests import spl_model
 from tests.fake_splunk_mcp import (
     CANARY,
     EVENT_TEXT,
@@ -1568,18 +1570,19 @@ def test_the_site_probe_says_whether_the_last_day_holds_any_step_end(
         tmp_path: Path, monkeypatch, step_ends: int, records: int, want: tuple[str, str | None]):
     """Kills: a wrong step-end name or value found only when a user is told nothing failed."""
     fake = FakeSplunkMcp()
-    env = _agent_env(tmp_path)
+    env = _agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5"}})
 
     def result(query: str) -> dict[str, object]:
         if 'index="smf_a"' in query and "stats" not in query:
-            held = step_ends if 'F_SUB="4"' in query else records
+            held = step_ends if 'F_SUB="' in query else records
             return {"content": [], "structuredContent": {"results": _rows(held)}, "isError": False}
         return _planted_result(query)
 
     fake.result = result
     _, records_, _, _ = _probe(tmp_path, monkeypatch, fake, env=env)
-    check = {r["check"]: r for r in records_}["splunk.smf_step_ends"]
-    assert (check["status"], check.get("reason")) == want
+    checks = {r["check"]: (r["status"], r.get("reason")) for r in records_}
+    assert checks["splunk.smf_step_ends"] == want
+    assert checks["splunk.smf_job_ends"] == (want[0], want[1] and want[1].replace("step", "job"))
 
 
 def test_site_probe_reports_a_refused_comment_against_its_control(tmp_path: Path, monkeypatch):
@@ -1951,6 +1954,68 @@ def test_a_named_system_reaches_every_step_search_and_changes_no_filter_or_limit
     assert "| eval mfr_sys=if(isnull('s.sid') OR trim(tostring('s.sid'))=\"\", \"unknown\", 's.sid') | stats count AS steps" in jobs
     assert " BY F_JOB, mfr_sys | rename F_JOB AS job, mfr_sys AS system, mfr_last_jnum AS last_job_number |" in jobs
     assert jobs.endswith("| table job, system, steps, different_job_numbers, last_job_number, first_seen, last_seen | head 100")
+
+
+_NOON = datetime(2027, 1, 1, 12, tzinfo=timezone(timedelta(hours=2)))
+_WHOLE = {"job_end_value": "5", "good_code": "0000", "job_number": "F_JNM", "system": "s.sid", "started": "F_FROM", "bad_code_from": "8"}
+
+
+def _ended(hours: float, job: str, number: str, system: str, *codes: str, ends: bool = True) -> list[dict[str, object]]:
+    """The records of one run that ended so many hours ago: a step end for each code, then the job end with the last step's code alone, as
+    SMF writes it, and the continuation record that holds no code."""
+    at = _NOON.timestamp() - hours * 3600
+    held = {"index": "smf_a", "sourcetype": "st:a", "F_JOB": job, "F_JNM": number, "s.sid": system}
+    said = [{"F_CC": "0000", "F_ABEND": code} if code.startswith("S") else {"F_CC": code, "F_ABEND": "0000"} for code in codes]
+    steps = [{**held, "_time": at - len(codes) + i, "F_SUB": "4", **one} for i, one in enumerate(said)]
+    end = {**held, "_time": at, "F_SUB": "5"}
+    return steps + ([{**end, "F_FROM": f"{number} began", "F_CC": said[-1]["F_CC"], "F_ABEND": "0000"}, end] if ends else [])
+
+
+def _asked_of(fake: FakeSplunkMcp, events: list[dict[str, object]]) -> None:
+    """Splunk that answers what it is asked over these records (tests/spl_model.py), at _NOON."""
+    def result(query: str) -> dict[str, object]:
+        spoken = re.sub(r"earliest=-(\d+)d latest=now", lambda m: f"earliest={int(_NOON.timestamp()) - int(m[1]) * 86400} "
+                        f"latest={int(_NOON.timestamp())}", query)
+        return {"content": [], "isError": False, "structuredContent": {"results": spl_model.answer(spoken, events)[0]}}
+
+    fake.result = result
+
+
+def test_the_searches_over_whole_jobs_find_every_bad_run_and_keep_systems_apart(tmp_path: Path):
+    """Kills: a run judged by its last step alone, as its job-end record says it; a good rerun, or the same name on another system, that takes
+    the code of its neighbour; two bad runs of one day counted as two days; a job still running or a continuation record counted as a run; a number of the question that gives way to the
+    site's; a cut list without its total."""
+    records = [
+        *_ended(75, "PAY01", "J1", "SYSA", "0004", "S0C7", "0000"), *_ended(50, "PAY01", "J2", "SYSA", "0012", "0000"),
+        *_ended(49, "PAY01", "J2", "SYSA", "0000", "0000"), *_ended(50 + 1.5 / 3600, "PAY01", "J2", "SYSB", "0004"), *_ended(2, "PAY01", "J4", "SYSA", "0000", "0008"),
+        *_ended(5, "PAY01", "J3", "SYSA", "0008"), *_ended(1, "PAY01", "J5", "SYSA", "0016", ends=False), *_ended(3, "GOOD", "J6", "SYSA", "0000"), *_ended(200, "PAY01", "J0", "SYSA", "S222")]
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], **_WHOLE}}), transport=fake.transport())
+    _asked_of(fake, records)
+
+    def rows(tool: str, of: splunk.Gateway = gateway, **asked: object) -> list[tuple[object, ...]]:
+        said = _agent_run(of, tool, **{"days": 7, **asked})["content"][0]["text"]
+        return [tuple(row.values()) for row in json.loads(said.split("\n")[2])["rows"]]
+
+    assert rows("smf_fixed_job_runs", job="PAY01") == [
+        ("2027-01-01T10:00:00+0200", "J4 began", "PAY01", "SYSA", "J4", 8, "", 6), ("2027-01-01T07:00:00+0200", "J3 began", "PAY01", "SYSA", "J3", 8, "", 6),
+        ("2026-12-30T11:00:00+0200", "J2 began", "PAY01", "SYSA", "J2", 0, "", 6), ("2026-12-30T10:00:00+0200", "J2 began", "PAY01", "SYSA", "J2", 12, "", 6),
+        ("2026-12-30T09:59:58+0200", "J2 began", "PAY01", "SYSB", "J2", 4, "", 6), ("2026-12-29T09:00:00+0200", "J1 began", "PAY01", "SYSA", "J1", "", "S0C7", 6)]
+    bad = ("PAY01", "SYSA", 5, 4, 3, "2026-12-29 abend S0C7, 2026-12-30 code 12, 2027-01-01 code 8", "2027-01-01T10:00:00+0200", "code 8", 1)
+    other = ("PAY01", "SYSB", 1, 1, 1, "2026-12-30 code 4", "2026-12-30T09:59:58+0200", "code 4", 2)
+    assert rows("smf_fixed_failed_jobs") == rows("smf_fixed_failed_jobs", at_least_days=3) == [bad]
+    assert rows("smf_fixed_failed_jobs", at_least_days=4) == []
+    assert rows("smf_fixed_failed_jobs", code_from=4) == [(*bad[:-1], 2), other]
+    assert [row[3:6] for row in rows("smf_fixed_failed_jobs", code_from=4096)] == [(1, 1, "2026-12-29 abend S0C7")]
+    # With the switch alone: abends only, and no column for what the site does not name. A cut list says how many there are.
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5"}}, max_rows=20), transport=fake.transport())
+    _asked_of(fake, [*records, *(one for n in range(25) for one in _ended(5, f"T{n}", "J7", "SYSA", "S322"))])
+    found = rows("smf_fixed_failed_jobs", gateway)
+    assert len(found) == 20 and found[1] == ("T0", 1, 1, 1, "2027-01-01 abend S322", "2027-01-01T07:00:00+0200", "abend S322", 26)
+    assert rows("smf_fixed_job_runs", gateway, job="PAY01")[0] == ("2027-01-01T10:00:00+0200", "PAY01", 8, "", 6)
+    # Nothing found and no job end with a code at all: the site's value or field may be wrong.
+    _asked_of(fake, [{**one, "F_SUB": "4"} for one in records])
+    assert _agent_run(gateway, "smf_fixed_failed_jobs", days=7)["content"][0]["text"].endswith("\n" + smf.JOB_ENDS_LINE)
 
 
 @pytest.mark.parametrize(("names", "message"), [

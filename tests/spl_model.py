@@ -311,6 +311,12 @@ _FUNCTIONS: dict[str, Callable[..., Expr]] = {
     # The user's own time zone, here two hours east of UTC.
     "strftime": _of_values(lambda v, form: datetime.fromtimestamp(v, timezone(timedelta(hours=2))).strftime(form)),
     "floor": _of_values(lambda v: math.floor(_num(v) or 0)),
+    "max": _of_values(max),
+    "tostring": _of_values(_text),
+    "trim": _of_values(lambda v: _text(v).strip()),
+    "mvcount": _of_values(len),
+    "mvindex": _of_values(lambda v, first, last: v[first:last + 1] if 0 <= first <= last < len(v) else None),
+    "mvjoin": _of_values(lambda v, between: between.join(v)),
     "abs": _of_values(lambda v: abs(_num(v) or 0)),
     "substr": _of_values(lambda v, start, length: _text(v)[start - 1:start - 1 + length]),
 }
@@ -413,6 +419,9 @@ def _stats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 made[name] = len(held)
             elif what == "dc":
                 made[name] = len({_text(h) for h in held})
+            elif what in ("first", "last", "values"):
+                if held:
+                    made[name] = sorted({_text(h) for h in held}) if what == "values" else held[0 if what == "first" else -1]
             elif what in _AGGREGATES:
                 value = _AGGREGATES[what]([n for h in held if (n := _num(h)) is not None])
                 if value is not None:
@@ -421,6 +430,29 @@ def _stats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 raise SplError(f"unknown aggregate {what}")
         out.append(made)
     return out
+
+
+def _eventstats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    (made,) = _stats(reader, rows)
+    return [{**row, **made} for row in rows]
+
+
+def _streamstats(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One running sum, the row itself included; a row without a BY field gets none."""
+    for word in ("sum", "("):
+        reader.expect(word)
+    of = reader.next()[1]
+    for word in (")", "AS"):
+        reader.expect(word)
+    name = reader.next()[1]
+    reader.expect("BY")
+    by, sums = _names(reader), dict[tuple[Any, ...], float]()
+    for row in rows:
+        key = tuple(row.get(b) for b in by)
+        if None not in key:
+            sums[key] = sums.get(key, 0) + (_num(row.get(of)) or 0)
+            row[name] = sums[key]
+    return rows
 
 
 def _sort(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -437,7 +469,7 @@ def _sort(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         reader.take(",")
     for sign, name in reversed(keys):
         rows.sort(key=lambda r, n=name: (_num(r.get(n)) is not None, _num(r.get(n)) or 0), reverse=sign == "-")
-    return rows[: int(most)]
+    return rows[: int(most) or None]  # 0 keeps all
 
 
 def _fieldsummary(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -462,14 +494,17 @@ def _head(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _rename(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    old = reader.next()[1]
-    reader.expect("AS")
-    new = reader.next()[1]
-    return [{(new if k == old else k): v for k, v in row.items()} for row in rows]
+    names = {}
+    while reader.peek()[0] != "end":
+        old = reader.next()[1]
+        reader.expect("AS")
+        names[old] = reader.next()[1]
+        reader.take(",")
+    return [{names.get(k, k): v for k, v in row.items()} for row in rows]
 
 
-_COMMANDS = {"where": _where, "eval": _eval, "stats": _stats, "sort": _sort, "table": _table, "head": _head,
-             "rename": _rename, "fieldsummary": _fieldsummary}
+_COMMANDS = {"where": _where, "eval": _eval, "stats": _stats, "eventstats": _eventstats, "streamstats": _streamstats, "sort": _sort, "table": _table,
+             "head": _head, "rename": _rename, "fieldsummary": _fieldsummary}
 
 
 @dataclass

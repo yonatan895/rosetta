@@ -81,9 +81,19 @@ GATEWAY_STEP_ENDS_UNCHECKED_LINE: Final = (
     "failed."
 )
 STEP_ENDS_UNCHECKED: Final = "step_ends_unchecked"
-# The gateway's closing lines of an empty search for step ends, by the code each one has here.
+# The two lines of an empty search over whole jobs (gateways/smf.py JOB_ENDS_LINE, JOB_ENDS_UNCHECKED_LINE).
+GATEWAY_JOB_ENDS_LINE: Final = (
+    "No job end with a code could be found in the last day either, so this does not show that nothing ran or "
+    "failed: the site's SMF names or the SMF feed may need a check."
+)
+GATEWAY_JOB_ENDS_UNCHECKED_LINE: Final = (
+    "It could not be checked whether the last day holds any job end, so this does not show that nothing ran or "
+    "failed."
+)
+# The gateway's closing lines of an empty search for step or job ends, by the code each one has here.
 STEP_ENDS_LINES: Final[Mapping[str, str]] = MappingProxyType({
-    NO_STEP_ENDS: GATEWAY_STEP_ENDS_LINE, STEP_ENDS_UNCHECKED: GATEWAY_STEP_ENDS_UNCHECKED_LINE})
+    NO_STEP_ENDS: GATEWAY_STEP_ENDS_LINE, STEP_ENDS_UNCHECKED: GATEWAY_STEP_ENDS_UNCHECKED_LINE,
+    "no_job_ends": GATEWAY_JOB_ENDS_LINE, "job_ends_unchecked": GATEWAY_JOB_ENDS_UNCHECKED_LINE})
 
 SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "\nSplunk Observation Protocol (this request includes rows read from the site's Splunk SMF "
@@ -209,6 +219,15 @@ _STEPS_COUNTED: Final = 40  # steps of CODES_LINE
 # What of a row may stand in these lines; a row with anything else leaves them out.
 _COUNTED_RE: Final = re.compile(r"[A-Z0-9@#$*]{0,8}")
 _ENDED_RE: Final = re.compile(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}[+-][0-9]{4}")
+# Of a search over whole jobs (the data file's `reading`): which runs count as ended badly, what the site does not name, and how many
+# rows there are, also when they were cut.
+BAD_FROM: Final = "an abend in any step, or with a highest code of {code} or more"
+BAD_ABENDS: Final = "an abend in any step; no completion code counts as bad"
+NO_SYSTEM_LINE: Final = "The site names no field for the system, so jobs of one name on several systems are not told apart."
+NO_START_LINE: Final = "The site names no field for the start of a job, so no start is known."
+ROWS_IN_ALL_LINE: Final = "The search found {count} rows in all."
+_ROWS_IN_ALL: Final = "rows_in_all"
+ABENDS_ONLY: Final = 4096  # above every completion code
 # The tool line of a deployment that offers its own templates only.
 SITE_ONLY_HEAD: Final = (
     "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
@@ -248,9 +267,26 @@ def valid_value(kind: str, value: object) -> bool:
 
 
 @dataclass(frozen=True)
+class SmfNumber:
+    """A whole number that a call may leave out: its bounds, its default as the gateway lists it, and the data
+    file's texts of what it means and of the release's own default (`site`: the site gave another)."""
+
+    minimum: int
+    maximum: int
+    default: int
+    site: bool
+    about: str
+    left_out: str
+
+    def text(self) -> str:
+        left_out = f"{self.default}, the number of this site" if self.site else self.left_out
+        return f"<{self.minimum} to {self.maximum}: {self.about}; left out: {left_out}>"
+
+
+@dataclass(frozen=True)
 class SmfOffer:
     """One template this deployment offers: its name, the gateway tool, its description,
-    parameters and optional ones (name to kind), and the most days its window may span."""
+    parameters and optional ones (name to kind), its numbers, and the most days its window may span."""
 
     name: str
     tool: str
@@ -258,17 +294,23 @@ class SmfOffer:
     params: Mapping[str, str]
     optional: Mapping[str, str]
     max_days: int
+    numbers: Mapping[str, SmfNumber] = field(default_factory=dict)
 
     @property
     def order(self) -> tuple[str, ...]:
         """What a call may give, as its search is named."""
-        return (*self.params, *self.optional, "days")
+        return (*self.params, *self.optional, *self.numbers, "days")
 
     def admits(self, given: Mapping[str, Any]) -> bool:
         """Whether a call gives exactly this template's parameters, each inside its grammar and the window."""
         return (
             {*self.params, "days"} <= set(given) <= set(self.order) and _int_ok(given["days"], 1, self.max_days)
-            and all(valid_value(kind, given[name]) for name, kind in {**self.params, **self.optional}.items() if name in given))
+            and all(valid_value(kind, given[name]) for name, kind in {**self.params, **self.optional}.items() if name in given)
+            and all(_int_ok(given[name], n.minimum, n.maximum) for name, n in self.numbers.items() if name in given))
+
+    def named(self, given: Mapping[str, Any]) -> dict[str, Any]:
+        """The call with the site's number where the question gave none, so that the search's name states it."""
+        return {**{name: n.default for name, n in self.numbers.items() if n.site}, **given}
 
     def line(self) -> str:
         args = [f'"{name}": "{KIND_TEXT[kind]}"' for name, kind in self.params.items()]
@@ -276,6 +318,8 @@ class SmfOffer:
         text = f"  - {self.name}: {self.description} Parameters: {{{', '.join(args)}}}"
         for name, kind in self.optional.items():
             text += f', optionally "{name}": "{KIND_TEXT[kind]}"'
+        for name, number in self.numbers.items():
+            text += f', optionally "{name}": {number.text()}'
         return text + "."
 
 
@@ -597,11 +641,17 @@ def offers_from_registered(registered: Mapping[str, Mapping[str, Any]]) -> tuple
         most = days.get("maximum") if isinstance(days, Mapping) else None
         if isinstance(most, bool) or not isinstance(most, int) or most < 1:
             continue
+        numbers = {}
+        for name, spec in template.get("numbers", {}).items():
+            listed = (schema["properties"].get(name) or {}).get("default", spec["default"])
+            numbers[name] = SmfNumber(spec["minimum"], spec["maximum"], listed, listed != spec["default"], spec["about"], spec["left_out"])
+        if not all(_int_ok(n.default, n.minimum, n.maximum) for n in numbers.values()):
+            continue
         offers.append(SmfOffer(
             name=template["name"], tool=template["tool"], description=template["description"],
             params=dict(template["params"]),
             optional={k: v["kind"] for k, v in template["optional"].items()},
-            max_days=min(most, WINDOW_CEILING_DAYS),
+            max_days=min(most, WINDOW_CEILING_DAYS), numbers=numbers,
         ))
     return tuple(offers)
 
@@ -651,6 +701,8 @@ def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_:
     offer, given = template_named(args.get("template"), offers), args.get("parameters")
     if len(args) != 2 or offer is None or not isinstance(given, dict) or not offer.admits(given):
         return None
+    if isinstance(offer, SmfOffer):
+        given = offer.named(given)
     sent = {name: given[name] for name in offer.order if name in given}
     words = [offer.name, *(f"{name}={value}" for name, value in sent.items())]
     return SourceRead(TOOL, " ".join(words), {"template": offer.name, "parameters": sent},
@@ -692,7 +744,7 @@ class SplunkObservation(SourceResult):
     counted: bool = False
     # An SMF search whose rows carry a job number.
     numbered: bool = False
-    # What `runs_counted` says of the rows of a job's steps.
+    # What `runs_counted` says of the rows of a job's steps, or `whole_jobs_read` of those of whole jobs.
     counts: str = ""
     # An SMF search with a row that names no system, at a site with several (`of_several_systems`).
     system_not_shown: bool = False
@@ -908,6 +960,28 @@ def runs_counted(rows: Sequence[object]) -> str:
         CODES_LINE.format(steps="; ".join(told)), *compared, *([FEW_RUNS_LINE] if known and min(fewest, len(numbers)) < FEW_RUNS else []), NOT_RUN_LINE])
 
 
+@cache
+def _readings() -> dict[str, str]:
+    """The searches over whole jobs: the template's name to how its rows are read."""
+    return {t["name"]: t["reading"] for t in _data_file()["templates"] if "reading" in t}
+
+
+def whole_jobs_read(read: SourceRead, rows: Sequence[object]) -> str:
+    """What is said before the rows of a search over whole jobs, or in their place; "" for another search."""
+    reading = _readings().get(str(read.sent.get("template")))
+    if reading is None:
+        return ""
+    code = read.sent["parameters"].get("code_from", ABENDS_ONLY)
+    said = [reading.replace("{bad}", BAD_ABENDS if code == ABENDS_ONLY else BAD_FROM.format(code=code))]
+    first = rows[0] if rows and isinstance(rows[0], dict) else None
+    if first is not None:
+        said += [NO_SYSTEM_LINE] if "system" not in first else []
+        said += [NO_START_LINE] if "ended" in first and "started" not in first else []
+        count = str(first.get(_ROWS_IN_ALL, ""))
+        said += [ROWS_IN_ALL_LINE.format(count=count)] if count.isascii() and count.isdigit() else []
+    return " ".join(said)
+
+
 def observation_from_result(
     read: SourceRead, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
@@ -920,6 +994,9 @@ def observation_from_result(
     rows, window = body.get("rows"), asked.get("window")
     if not isinstance(rows, list):
         return SplunkObservation.failed(read, "upstream_error", acquired)
+    whole_jobs = whole_jobs_read(read, rows) if window is None else ""
+    if whole_jobs:
+        rows = [{k: v for k, v in row.items() if k != _ROWS_IN_ALL} if isinstance(row, dict) else row for row in rows]
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
     step_ends = None if rows else next((code for code, line in STEP_ENDS_LINES.items() if after.endswith(line)), None)
     lines = kept_rows(rows)
@@ -934,6 +1011,6 @@ def observation_from_result(
         code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         lag_s=lag_s, counted=counted,
-        counts=runs_counted(rows) if window is None and read.sent.get("template") == "job-steps" else "",
+        counts=runs_counted(rows) if window is None and read.sent.get("template") == "job-steps" else whole_jobs,
         numbered=window is None and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )

@@ -5166,3 +5166,10 @@ Nothing is removed from the extension surface.
 - `sh scripts/airgap/retire_legacy.sh` has the new option `--documents-open-ok`.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 Two searches over whole jobs, off until you name the job end
+
+- Rosetta can list the runs of a job, and the jobs that ended badly and how often ([what they count](team-tools.md#splunk-whole-jobs)).
+- To turn them on, add `job_end_value=5` to `TOOL_RESEARCH_SPLUNK_SMF30`, and `started` and `bad_code_from` if you like. Deploy, and run the site probe. Otherwise you do nothing.
+
+Nothing is removed from the extension surface.

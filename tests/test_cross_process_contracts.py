@@ -474,6 +474,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_LINE == gw_smf.STEP_ENDS_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_UNCHECKED_LINE == gw_smf.STEP_ENDS_UNCHECKED_LINE
+    assert gw_smf.ENDS_LINES["job_end"] == (splunk_tool.GATEWAY_JOB_ENDS_LINE, splunk_tool.GATEWAY_JOB_ENDS_UNCHECKED_LINE)
     assert splunk_tool.SITE_COUNT_LINE == splunk_file.COUNT_LINE
     # How many site templates: one variable, one default and one ceiling for the gateway, the agent and validate.
     number = Settings.model_fields["tool_research_max_splunk_templates"]
