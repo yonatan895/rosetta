@@ -5174,6 +5174,13 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2027-01-02 Two searches over whole jobs, off until you name the job end
+
+- Rosetta can list the runs of a job, and the jobs that ended badly and how often ([what they count](team-tools.md#splunk-whole-jobs)).
+- To turn them on, give `TOOL_RESEARCH_SPLUNK_SMF30` `job_number` and `job_end_value=5`, and `started` and `bad_code_from` if you like. Deploy, and run the site probe. Otherwise you do nothing.
+
+Nothing is removed from the extension surface.
+
 ## 2027-01-02 References in a chat can be grouped by their source
 
 - With `OPENWEBUI_REFERENCES_ENABLED=true` a number in an answer opens its excerpt with one click, and one section at the end lists the [references by document](agent.md#references-by-source).

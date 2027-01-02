@@ -481,7 +481,8 @@ toolResearch:
     # Site names of the gateway's fixed SMF templates, no default: smf30,
     # smf14_15 and smf62_64, each with exactly its names (index, sourcetype,
     # retention_days, job, and for smf30 step, procstep, program, completion,
-    # abend, subtype and, optionally, subtype_value, good_code, job_number and system; else dataset,
+    # abend, subtype and, optionally, subtype_value, good_code, job_number, system,
+    # job_end_value, started and bad_code_from; else dataset,
     # record_type and, optionally, system, for smf62_64 also opened and opened_value).
     # A source left out offers none of its templates; one source, or one template of the site's own with offer_to_agent
     # in teamTools.splunk.config, is required.

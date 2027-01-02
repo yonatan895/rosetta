@@ -2705,6 +2705,39 @@ async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: 
         assert splunk_tool.runs_counted([*runs, {**runs[1], **wrong}]) == ""
 
 
+async def test_a_search_over_whole_jobs_names_its_rule_what_the_site_does_not_record_and_its_total(tmp_path: Path):
+    """Kills: a bad code decided without a word; the site's number that hides one of the question; a list without its total that looks whole; a start or a
+    system that is missing without a word; the searches offered without their switch."""
+    from rosetta.agent import earlier_reads
+
+    row = {"ended": "2027-01-01T10:00:00+0200", "job": "PAY01", "runs": 4, "last_result": "code 8", "rows_in_all": 250}
+    rows: list[dict[str, object]] = [row]
+    for named, left_out, said, rule in (
+            ({}, "left out: abends alone>", "days=7", "with an abend in any step; no completion code counts as bad:"),
+            ({"bad_code_from": "8"}, "left out: 8, the number of this site>", "code_from=8 days=7", "with an abend in any step, or with a highest code of 8 or more:")):
+        smf = await _Smf(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5", "job_number": "F_JNM", **named}}).start()
+        smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": rows}}
+        assert [o.name for o in smf.offers][3:] == ["job-runs", "failed-jobs"] and left_out in splunk_tool.tool_line(smf.offers)
+        obs = await smf.search("failed-jobs", days=7)
+        block, _ = obs.prompt_block(4000)
+        assert obs.target == f"failed-jobs {said}" and rule in block and "rows_in_all" not in block
+        assert f"{splunk_tool.NO_SYSTEM_LINE} {splunk_tool.NO_START_LINE} The search found 250 rows in all.\n" in block
+        assert earlier_reads.parse_line(obs.ledger_line(), smf.offers) is not None
+    asked = await smf.search("failed-jobs", days=7, code_from=4, at_least_days=3)
+    assert asked.target == "failed-jobs at_least_days=3 code_from=4 days=7" and "highest code of 4 or more" in asked.prompt_block(4000)[0]
+    assert "code_from=4" in asked.ledger_line() and "| where mfr_days+mfr_more>=3 " in smf.fake.queries[-1] and "mfr_cc>=4," in smf.fake.queries[-1]
+    # The rule stands also where nothing was found; what the rows do show is not said to be missing.
+    rows[:] = []
+    assert rule in (await smf.search("failed-jobs", days=7)).prompt_block(4000)[0]
+    rows[:] = [{**row, "started": "x", "system": "SYSA"}]
+    block = (await smf.search("job-runs", job="PAY01", days=7)).prompt_block(4000)[0]
+    assert "names no field" not in block and "one row is one run" in block and splunk_tool.NO_TOTAL_LINE not in block
+    # Splunk ran out of memory for the total: the list may not look whole.
+    rows[:] = [{k: v for k, v in row.items() if k != "rows_in_all"}]
+    assert splunk_tool.NO_TOTAL_LINE in (await smf.search("failed-jobs", days=7)).prompt_block(4000)[0]
+    assert splunk_tool.template_request({"template": "failed-jobs", "parameters": {"days": 7, "code_from": 0}}, smf.offers) is None
+
+
 async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):
     smf = await _Smf(tmp_path).start()
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": []}}

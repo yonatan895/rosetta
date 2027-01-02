@@ -364,6 +364,9 @@ def _smf_names(key: str, raw: str) -> dict[str, object] | None:
     missing = [name for name in wanted if name not in names]
     if missing:
         raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
+    for name, need in ((name, optional[name]["needs"]) for name in names if "needs" in optional.get(name, {})):
+        if need["name"] not in names:
+            raise ValueError(f"{key} {name} needs {need['name']}: {need['why']}")
     return {name: names[name] for name in (*wanted, *optional) if name in names}
 
 

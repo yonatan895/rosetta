@@ -1250,6 +1250,8 @@ class Gateway:
     tools: Sequence[Tool]
     # The search for any step end (smf.py), None without SMF 30 names: the site probe runs it once.
     step_end: Template | None = None
+    # The same for any job end, None unless the searches over whole jobs are on.
+    job_end: Template | None = None
 
 
 def build_gateway(
@@ -1263,18 +1265,19 @@ def build_gateway(
     config = load_config(GATEWAY, env, limit_defaults=LIMIT_DEFAULTS)
     backend = checked_backend(config, agent_templates_max(env))
     client = SplunkMcpClient(backend, env.get(TOKEN_ENV, ""), transport=transport)
-    tools, step_end = _tools(env, client)
+    tools, ends = _tools(env, client)
     app = create_gateway_app(
         config, tools, agent_secret=env.get(AGENT_SECRET_ENV, ""), finish_abandoned=True,
         call_limits=CallLimits(config.limits.max_concurrent_total or SEARCHES_AT_ONCE, SEARCHES_PER_MINUTE),
     )
-    return Gateway(app=app, client=client, limits=config.limits, backend=backend, tools=tools, step_end=step_end)
+    return Gateway(app=app, client=client, limits=config.limits, backend=backend, tools=tools,
+                   step_end=ends.get("step_end"), job_end=ends.get("job_end"))
 
 
-def _tools(env: Mapping[str, str], client: SplunkMcpClient) -> tuple[list[Tool], Template | None]:
+def _tools(env: Mapping[str, str], client: SplunkMcpClient) -> tuple[list[Tool], dict[str, Template]]:
     """The agent's tools (ADR-0017 D4): the SMF tools (smf.py) built from the site names file, then
     the operator templates marked for it (ADR-0017 S13), then the general search of a configuration
-    with a catalogue (splunk_explore.py); and the search for any step end."""
+    with a catalogue (splunk_explore.py); and the searches for any step end and any job end."""
     from rosetta.gateways import smf, splunk_explore
 
     try:
@@ -1285,7 +1288,7 @@ def _tools(env: Mapping[str, str], client: SplunkMcpClient) -> tuple[list[Tool],
     names = smf.site_names_from_doc(doc, sources, client.backend.allowed_indexes)
     built = smf.build_smf_tools(names, client.backend, templates)
     tools = [*smf.smf_tools(client, built), *agent_template_tools(client), *splunk_explore.explore_tools(client)]
-    return tools, next((tool.step_end for tool in built if tool.step_end is not None), None)
+    return tools, {tool.template.ends: tool.step_end for tool in built if tool.step_end is not None}
 
 
 async def _checked(gateway: Gateway) -> BackendReport:

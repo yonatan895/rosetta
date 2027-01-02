@@ -1366,7 +1366,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "retention_days, job, step, procstep, program, completion, abend, subtype, and optionally subtype_value "
         "(the step-end subtype, 4 when left out), good_code (a good step's code as written, zeros only; "
         "faster failed-steps search), job_number (the field that holds SMF30JNM) and system (the field that holds "
-        "SMF30SID, the system a step ran on) (unset: no SMF 30 templates).",
+        "SMF30SID, the system a step ran on); job_end_value (the job-end subtype, 5; needs job_number) turns on the searches "
+        "over whole jobs, with started (the job-start field) and bad_code_from (a bad code when the question gives none) (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
         acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", form="SMF names", lifecycle="site-fact",
     ),

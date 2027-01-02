@@ -2515,7 +2515,7 @@ The response has one entry for each call, in `observations` (only on a turn of t
 
 | Outcome | Codes | Meaning |
 |---|---|---|
-| `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
+| `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked`, `no_job_ends`, `job_ends_unchecked` | answered, and nothing was cut |
 | `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`, `dot_names`; null when only the share of the prompt cut it | a part; there may be more |
 | `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
 | `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_asked`, `name_kept`, `not_text`, `file_not_text`, `not_a_file`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes; `not_asked` is a look on another system, `name_kept` a name that nobody gave, left out for the limit's sake |

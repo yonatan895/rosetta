@@ -48,6 +48,8 @@ AGENT_CHECK = "splunk.agent_templates"
 # Run only when the SMF 30 site names are set: the last day holds at least one step end, so an empty
 # search for failed steps can be believed.
 STEP_ENDS_CHECK = "splunk.smf_step_ends"
+# The same for job ends, run only when the searches over whole jobs are on.
+JOB_ENDS_CHECK = "splunk.smf_job_ends"
 # The pause between two examples: the probe shares the token user's search quota.
 EXAMPLE_PACE_S = 1.0
 CONTROL_QUERY = "| makeresults count=1"
@@ -336,25 +338,25 @@ class _Probe:
         else:
             self.receipt.add(check, "pass", **facts)
 
-    async def smf_step_ends(self, step_end: Template) -> None:
-        """One step end of any job in the last day. None while the index holds records of the last
+    async def smf_ends(self, check: str, step_end: Template) -> None:
+        """One step end (job end) of any job in the last day. None while the index holds records of the last
         day is a wrong name or value (fail); none at all may be a feed that has not started."""
         spl, _ = compose_spl(self.backend, step_end, {}, self.ctx)
         result, code = await self._query(spl)
         rows = find_rows(self.backend, result) if result is not None else None
         if result is None or result.get("isError") not in (None, False) or rows is None:
-            self.receipt.add(STEP_ENDS_CHECK, "fail", reason=code or "search_refused")
+            self.receipt.add(check, "fail", reason=code or "search_refused")
             return
         if rows:
-            self.receipt.add(STEP_ENDS_CHECK, "pass")
+            self.receipt.add(check, "pass")
             return
         any_record = dataclasses.replace(step_end, search="")
         spl, _ = compose_spl(self.backend, any_record, {}, self.ctx)
         result, _ = await self._query(spl)
         records = bool(result is not None and result.get("isError") in (None, False)
                        and find_rows(self.backend, result))
-        self.receipt.add(STEP_ENDS_CHECK, "fail" if records else "inconclusive",
-                         reason="no_step_ends" if records else "no_records", index_has_records=records)
+        self.receipt.add(check, "fail" if records else "inconclusive",
+                         reason=f"no_{check.removeprefix('splunk.smf_')}" if records else "no_records", index_has_records=records)
 
     async def agent_templates(self) -> None:
         """Each template offered to the agent runs its example once, paced, inside its caps: the
@@ -390,6 +392,7 @@ async def run_splunk_probe(gateway: Gateway) -> tuple[Receipt, dict[str, object]
     checks = (
         *CHECKS,
         *((STEP_ENDS_CHECK,) if gateway.step_end is not None else ()),
+        *((JOB_ENDS_CHECK,) if gateway.job_end is not None else ()),
         *((AGENT_CHECK,) if any(t.offer_to_agent for t in gateway.backend.templates) else ()),
     )
     try:
@@ -404,7 +407,9 @@ async def run_splunk_probe(gateway: Gateway) -> tuple[Receipt, dict[str, object]
             await probe.search_prefix()
             await probe.composed_search()
             if gateway.step_end is not None:
-                await probe.smf_step_ends(gateway.step_end)
+                await probe.smf_ends(STEP_ENDS_CHECK, gateway.step_end)
+            if gateway.job_end is not None:
+                await probe.smf_ends(JOB_ENDS_CHECK, gateway.job_end)
             if AGENT_CHECK in checks:
                 await probe.agent_templates()
     except Exception as exc:  # noqa: BLE001 - recorded by class name only
