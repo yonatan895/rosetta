@@ -36,6 +36,10 @@ _CITATION_ALIAS_HEADER_RE = re.compile(
 # A discrete marker prefix, not a char-set lstrip, so "- **cite**" leaves whole pairs.
 _MARKER_RE = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+|\[\d+\]:?\s*)+")
 
+# Excerpt numbers that a model writes beside a citation: [4], [#4], [4, 7], one or more in a row.
+_BESIDE_RE = re.compile(r"\[#?\d{1,9}(?:,[ \t]?#?\d{1,9}){0,15}\]")
+_NUMBERS_AHEAD_RE = re.compile(rf"(?:{_BESIDE_RE.pattern}:?\s*)+")
+
 _WRAP_CHARS = "`\"'*_"
 _WRAP_PAIRS = {"\u201c": "\u201d", "\u2018": "\u2019"}
 
@@ -173,6 +177,40 @@ def header_line_citation(line: str, match: Callable[[str], str | None]) -> str |
     return candidate if match(candidate) is not None else None
 
 
+def _without_numbers_beside(candidate: str) -> str:
+    """A normalized candidate without the excerpt numbers before and behind it."""
+    while True:
+        ahead = _NUMBERS_AHEAD_RE.match(candidate)
+        start, end = ahead.end() if ahead else 0, len(candidate.rstrip(_CITE_EDGE))
+        while (opens := candidate.rfind("[", start, end)) >= 0 and _BESIDE_RE.fullmatch(candidate, opens, end):
+            end = opens
+            while end > start and candidate[end - 1] in _CITE_EDGE:
+                end -= 1
+        bare = normalize_citation_line(candidate[start:end])
+        if bare == candidate:
+            return bare
+        candidate = bare
+
+
+def without_numbers_beside_citations(text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str]) -> str:
+    """`text` with the excerpt numbers taken off each line that only without them is a supplied citation, or looks like
+    a citation. They name no page: the words do."""
+    match = supplied_matcher(allowed)
+    lines = text.splitlines(keepends=True)
+    for at, line in enumerate(lines):
+        if "]" not in line:
+            continue
+        header = _HEADER_WITH_CITE_RE.match(line)
+        start = header.start("cite") if header else 0
+        written = normalize_citation_line(line[start:])
+        if match(written) is not None:
+            continue
+        bare = _without_numbers_beside(written)
+        if match(bare) is not None or is_citation_shaped(bare, doc_ids):
+            lines[at] = line[:start] + bare + line[len(line.rstrip()):]
+    return "".join(lines)
+
+
 def extract_body_and_citations(
     text: str,
     doc_ids: AbstractSet[str] = frozenset(),
@@ -284,4 +322,5 @@ __all__ = [
     "normalize_citation_line",
     "split_unauthorized_citations",
     "supplied_matcher",
+    "without_numbers_beside_citations",
 ]

@@ -5191,6 +5191,8 @@ Nothing is removed from the extension surface.
 ## 2027-01-02 References in a chat can be grouped by their source
 
 - With `OPENWEBUI_REFERENCES_ENABLED=true` a number in an answer opens its excerpt with one click, and one section at the end lists the [references by document](agent.md#references-by-source).
+- It needs `ANSWER_EXCERPT_NUMBERS_ENABLED=true`, in a models file `evidence.excerpt_numbers: true` for every served model. Otherwise the deployment is refused.
 - Off by default: answers look as before, and you do nothing.
+- With or without the key, a supplied citation that the model wrote with an excerpt number beside it, `... p. 210 [4]`, now counts. Before, such an answer could stay an unverified draft.
 
 Nothing is removed from the extension surface.
