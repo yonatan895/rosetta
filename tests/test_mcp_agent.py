@@ -35,7 +35,7 @@ from rosetta.agent.zowe_mcp import (
     build_zowe_mcp,
     probe_zowe_mcp,
 )
-from rosetta.config import Settings
+from rosetta.config import Settings, new_http_client
 from tests.helpers_agent_local import set_agent_env
 
 
@@ -156,52 +156,66 @@ def test_the_attempts_to_connect_share_one_timeout() -> None:
 
 
 def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limit() -> None:
-    """The chart gives the bridge the agent's own limit, so the two end at the same instant and
-    the agent mostly gives up before it reads the bridge's answer: whichever ends first, the
-    read timed out. One connection per read, and a bridge that cannot be reached is no timeout."""
+    """The chart gives the bridge the agent's own limit, so the two end at the same instant and either may be
+    the first: the read timed out both times. Each order is played with the other side's limit far away, so that no
+    slow machine changes it. Nothing is asked twice, and a bridge that cannot be reached is no timeout."""
     import uvicorn
 
     from rosetta.mcp import ftp_backend, server
     from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 
-    limit_s, held = 0.2, []
-    with socket.create_server(("127.0.0.1", 0)) as host:
-        def silent() -> None:
-            with contextlib.suppress(OSError):
-                while True:
-                    held.append(host.accept()[0])  # accepted, and never a greeting
+    far_s = 60.0
 
-        threading.Thread(target=silent, daemon=True).start()
-        config = FTPConfig(host="127.0.0.1", port=host.getsockname()[1], user="U", password="P",
-                           transport_mode="plain", plain_ftp_accepted=True, timeout_s=5.0,
-                           spool_stream_max_s=0.1, call_timeout_s=limit_s, dataset_allowlist=("A.B",))
-        bridge = uvicorn.Server(uvicorn.Config(
-            server.create_app(config, ftp_backend.connect_backend, auth_token="t" * 32, breaker=LogonBreaker()),
-            host="127.0.0.1", port=0, log_config=None))
-        thread = threading.Thread(target=bridge.run, daemon=True)
-        thread.start()
-        while not bridge.started:
-            time.sleep(0.01)
-        settings = _settings(
-            zowe_mcp_base_url=f"http://127.0.0.1:{bridge.servers[0].sockets[0].getsockname()[1]}",
-            zowe_mcp_auth_token="t" * 32, zowe_mcp_timeout_s=limit_s)
-        client = HttpZoweMCP(settings)
+    def reads(agent_s: float, bridge_s: float) -> list[tuple[str | None, str]]:
+        """What a read came to, and one more once the bridge is gone."""
+        told, held, sent = threading.Event(), [], []
+        with socket.create_server(("127.0.0.1", 0)) as host:
+            def silent() -> None:
+                with contextlib.suppress(OSError):
+                    while True:
+                        with host.accept()[0] as connection:  # accepted, and never a greeting
+                            held.append(connection)
+                            if not told.wait(20):
+                                held.append("the read did not end by itself")
 
-        def read() -> tuple[str | None, str]:
-            seen = live_state.read_named(
-                settings, client, "req-1", live_state.ZosObservation, live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
-            return seen.code, seen.outcome
+            threading.Thread(target=silent, daemon=True).start()
+            config = FTPConfig(host="127.0.0.1", port=host.getsockname()[1], user="U", password="P",
+                               transport_mode="plain", plain_ftp_accepted=True, timeout_s=far_s,
+                               spool_stream_max_s=0.1, call_timeout_s=bridge_s, dataset_allowlist=("A.B",))
+            bridge = uvicorn.Server(uvicorn.Config(
+                server.create_app(config, ftp_backend.connect_backend, auth_token="t" * 32, breaker=LogonBreaker()),
+                host="127.0.0.1", port=0, log_config=None))
+            thread = threading.Thread(target=bridge.run, daemon=True)
+            thread.start()
+            while not bridge.started:
+                time.sleep(0.01)
+            settings = _settings(
+                zowe_mcp_base_url=f"http://127.0.0.1:{bridge.servers[0].sockets[0].getsockname()[1]}",
+                zowe_mcp_auth_token="t" * 32, zowe_mcp_timeout_s=agent_s)
+            http = new_http_client(agent_s, settings.http_connect_retries)
+            http.event_hooks = {"request": [sent.append]}
+            client = HttpZoweMCP(settings, client=http)
 
-        try:
-            assert [read() for _ in range(3)] == [("timeout", "unavailable")] * 3
-            assert len(held) == 3
-        finally:
-            bridge.should_exit = True
-            thread.join(10)
-            for connection in held:
-                connection.close()
-        assert read() == ("upstream_error", "unavailable")
-        client.close()
+            def read() -> tuple[str | None, str]:
+                seen = live_state.read_named(
+                    settings, client, "req-1", live_state.ZosObservation, live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
+                return seen.code, seen.outcome
+
+            try:
+                outcome = read()
+            finally:
+                told.set()
+                bridge.should_exit = True
+                thread.join(far_s)  # with every call that it was sent
+            assert not thread.is_alive()
+            assert len(sent) == 1 and len(held) <= 1  # none when the time was up before the bridge could connect
+            outcomes = [outcome, read()]
+            client.close()
+            return outcomes
+
+    expected = [("timeout", "unavailable"), ("upstream_error", "unavailable")]
+    assert reads(agent_s=0.2, bridge_s=far_s) == expected
+    assert reads(agent_s=far_s, bridge_s=0.2) == expected
 
 
 def test_call_tool_failures_raise_stable_errors_and_never_echo_upstream_text() -> None:
