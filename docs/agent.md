@@ -530,7 +530,7 @@ and never marked as checked.
 
 **What counts as equal.** List markers, quotes, links, brackets and emphasis around a citation are ignored, and so are the form
 of a dash, white space at its ends, closing punctuation and excerpt numbers before or behind it (`[4]`, `[#4][7]`): the
-words decide the page, never the number. A citation with [both pages](retrieval.md#both-pages),
+words decide the page, never the number, and a number never makes an answer of a decline or of a reply without text. A citation with [both pages](retrieval.md#both-pages),
 `p. 25 (PDF page 47)`, may be written with either page alone. A text that could mean two supplied citations, or that differs in
 anything else (case, heading, page), is not matched.
 
@@ -538,7 +538,7 @@ anything else (case, heading, page), is not matched.
 
 | Count | A line that |
 |---|---|
-| `cites_repaired` | was matched although dash, white space, punctuation or page form differed, or a number stood beside it (only when not 0) |
+| `cites_repaired` | was matched although dash, white space, punctuation or page form differed (only when not 0) |
 | `cites_rejected_unmapped` | looks like a citation, but no excerpt of the prompt has it |
 | `cites_rejected_shape_bad` | stood in the model's citation list and does not look like a citation |
 | `cites_rejected_fragment` | stands in the text, begins with a document id and holds a piece of a heading path |

@@ -119,18 +119,6 @@ def normalize_citation_line(line: str) -> str:
 
 _normalize_citation_line = normalize_citation_line
 
-
-def _without_numbers_beside(candidate: str) -> str:
-    """A normalized candidate without the excerpt numbers before and behind it. They name no page: the words do."""
-    ahead = _NUMBERS_AHEAD_RE.match(candidate)
-    start, end = ahead.end() if ahead else 0, len(candidate)
-    while (opens := candidate.rfind("[", start, end)) >= 0 and _BESIDE_RE.fullmatch(candidate, opens, end):
-        end = opens
-        while end > start and candidate[end - 1].isspace():
-            end -= 1
-    return normalize_citation_line(candidate[start:end]) if (start, end) != (0, len(candidate)) else candidate
-
-
 # Dash forms read as one when a listed citation is matched to the supplied ones.
 DASH_FORMS = dict.fromkeys(
     map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
@@ -144,8 +132,7 @@ _PDF_PAGE_RE = re.compile(
 def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     """The supplied citation a listed one stands for, else None: the same string, or the only
     supplied citation it equals once dash forms, surrounding white space and closing punctuation
-    are set aside. Two such citations, or any other difference, match nothing. Only a line that matches
-    nothing is read again without the excerpt numbers beside it, as strictly.
+    are set aside. Two such citations, or any other difference, match nothing.
 
     A supplied citation that names both pages, `p. 25 (PDF page 47)`, is also meant by either page
     alone (`p. 25`, `p. 47`, `p. PDF 47`) and by both written another way, unless that text can
@@ -172,15 +159,10 @@ def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
         by_form.setdefault(key, cites.pop() if len(cites) == 1 else None)
 
     def match(candidate: str) -> str | None:
-        while candidate not in allowed:
-            # Punctuation after a wrapped citation hides the wrap from the first peel.
-            bare = normalize_citation_line(candidate.rstrip(_CITE_EDGE))
-            if form(bare) in by_form:
-                return by_form[form(bare)]
-            candidate = _without_numbers_beside(bare)
-            if candidate == bare:
-                return None
-        return candidate
+        if candidate in allowed:
+            return candidate
+        # Punctuation after a wrapped citation hides the wrap from the first peel.
+        return by_form.get(form(normalize_citation_line(candidate.rstrip(_CITE_EDGE))))
 
     return match
 
@@ -193,6 +175,40 @@ def header_line_citation(line: str, match: Callable[[str], str | None]) -> str |
         return None
     candidate = normalize_citation_line(found["cite"])
     return candidate if match(candidate) is not None else None
+
+
+def _without_numbers_beside(candidate: str) -> str:
+    """A normalized candidate without the excerpt numbers before and behind it."""
+    while True:
+        ahead = _NUMBERS_AHEAD_RE.match(candidate)
+        start, end = ahead.end() if ahead else 0, len(candidate.rstrip(_CITE_EDGE))
+        while (opens := candidate.rfind("[", start, end)) >= 0 and _BESIDE_RE.fullmatch(candidate, opens, end):
+            end = opens
+            while end > start and candidate[end - 1] in _CITE_EDGE:
+                end -= 1
+        bare = normalize_citation_line(candidate[start:end])
+        if bare == candidate:
+            return bare
+        candidate = bare
+
+
+def without_numbers_beside_citations(text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str]) -> str:
+    """`text` with the excerpt numbers taken off each line that only without them is a supplied citation, or looks like
+    a citation. They name no page: the words do."""
+    match = supplied_matcher(allowed)
+    lines = text.splitlines(keepends=True)
+    for at, line in enumerate(lines):
+        if "]" not in line:
+            continue
+        header = _HEADER_WITH_CITE_RE.match(line)
+        start = header.start("cite") if header else 0
+        written = normalize_citation_line(line[start:])
+        if match(written) is not None:
+            continue
+        bare = _without_numbers_beside(written)
+        if match(bare) is not None or is_citation_shaped(bare, doc_ids):
+            lines[at] = line[:start] + bare + line[len(line.rstrip()):]
+    return "".join(lines)
 
 
 def extract_body_and_citations(
@@ -286,7 +302,7 @@ def split_unauthorized_citations(
     rejected: list[str] = []
     for line in text.splitlines():
         candidate = _normalize_citation_line(line)
-        if candidate in allowed or _without_numbers_beside(candidate) in allowed:
+        if candidate in allowed:
             kept.append(line)
             continue
         if is_citation_shaped(candidate, doc_ids) or _is_docno_led_fragment(candidate, doc_ids):
@@ -306,4 +322,5 @@ __all__ = [
     "normalize_citation_line",
     "split_unauthorized_citations",
     "supplied_matcher",
+    "without_numbers_beside_citations",
 ]

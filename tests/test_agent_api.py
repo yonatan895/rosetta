@@ -1691,10 +1691,10 @@ _PRINTED = _AT + "25 (PDF page 47)"
     pytest.param(f"Citations:\n- {_AT}47.", [_PRINTED, _AT + "47"], [_AT + "47"], 1, 0, id="supplied-as-written"),
     # Excerpt numbers beside a citation. The words decide the page, so the number of another excerpt names no second one.
     pytest.param(f"### Citations:\n\n{_LISTED} [1]\n{_LISTED_OTHER} [3, 7]", [_LISTED, _LISTED_OTHER], [_LISTED, _LISTED_OTHER],
-                 2, 0, id="numbers-behind"),
+                 0, 0, id="numbers-behind"),
     pytest.param(f"Citations:\n- [#4] {_LISTED}\n- [#4][7]: **{_LISTED_OTHER}** [4] [#7, #8].", [_LISTED, _LISTED_OTHER],
-                 [_LISTED, _LISTED_OTHER], 2, 0, id="numbers-before"),
-    pytest.param(f"Citations:\n- {_LISTED} [2]", [_LISTED, _LISTED_OTHER], [_LISTED], 1, 0, id="another-excerpts-number"),
+                 [_LISTED, _LISTED_OTHER], 0, 0, id="numbers-before"),
+    pytest.param(f"Citations:\n- {_LISTED} [2]", [_LISTED, _LISTED_OTHER], [_LISTED], 0, 0, id="another-excerpts-number"),
     pytest.param(f"Citations:\n- {_AT}25 [4]", [_PRINTED], [_PRINTED], 1, 0, id="printed-page-and-a-number"),
     pytest.param(f"Citations:\n- {_AT}9 [8]\n- {_LISTED.replace('Chapter 2', 'Chapter 4')} [8]", [_LISTED], [], 0, 2,
                  id="a-number-makes-no-citation"),
@@ -1713,6 +1713,34 @@ def test_a_listed_citation_counts_as_the_only_supplied_one_it_can_mean(
     assert (parsed.citations, parsed.citations_inferred) == (validated, False)
     assert (parsed.cites_repaired, parsed.cites_rejected_unmapped) == (repaired, unmapped)
     assert parsed.citations_header_present is True
+
+
+@pytest.mark.parametrize("beside", ["{} [1]", "{} [#4]", "{} [1]; [2].", "[#1] {}", "[4, 7]: {}", "**{}** [1][2].", "**{} [1]**"])
+@pytest.mark.parametrize("doc_id", ["opsguide", "ops-guide", "SA22-1111-00"])
+def test_a_number_beside_a_citation_makes_an_answer_only_of_a_text_that_is_one(doc_id, beside):
+    """A decline, a reply without text and a cut reply keep their state; an answer gets its citations."""
+    from rosetta.agent.answer import _read_answer
+
+    cite, other = f"{doc_id} OPS Guide, Ch 2, p. 7", "SA22-2222-00 Lathe Notes, Feed, p. 3"
+    evidence, numbered = _stem_evidence([(doc_id, cite), ("SA22-2222-00", other)]), beside.format(cite)
+    lists = {"", f"\n\nCitations:\n- {other}", f"\n\nCitations:\n{numbered}", f"\n\n**Citations:** {numbered}",
+             f"\n\nCitations:\n{numbered}\n[#9] other-doc Invented Notes, Ch 1, p. 6"}
+    decline = "Nothing in the supplied excerpts answers this question about the default of ABCPARM."
+    for lead in (f"{decline}\n{numbered}\nThat page only names the parameter.", f"{decline}\n{numbered}", decline,
+                 "The supplied excerpts do not contain this.", f"{numbered}\n\nThe supplied excerpts do not contain this.",
+                 numbered, ""):
+        for listed in lists:
+            text = (lead + listed).strip()
+            assert parse_answer(text, evidence) == _read_answer(text, evidence), text
+    if beside.startswith("{}"):
+        listed = f"\n\nCitations:\n- {other}"
+        said = parse_answer(f"{decline}\n{numbered}\nThat page only names the parameter.{listed}", evidence)
+        assert (_state(said, evidence), said.citations) == ("insufficient_evidence", [])
+        assert _state(parse_answer(f"{numbered}\n\nCitations:\n- {cite}", evidence), evidence) == "generation_incomplete"
+    for listed in lists - {"", f"\n\nCitations:\n- {other}"}:
+        parsed = parse_answer(f"Set ABCPARM to 5 [1].{listed}", evidence)
+        assert (_state(parsed, evidence), parsed.citations, parsed.citations_inferred) == ("accepted", [cite], False), listed
+        assert _state(parsed, evidence, "length") == "generation_incomplete"
 
 
 def test_parse_answer_bracketed_fallback():
@@ -5199,10 +5227,10 @@ def test_parse_answer_counts_unrecognised_citation_lines_it_shows():
     assert parsed.cites_rejected_fragment == 2
 
 
-def _state(parsed, evidence):
+def _state(parsed, evidence, finish="stop"):
     return verification_state_for(
         answer=parsed.answer, citations=parsed.citations, citations_inferred=parsed.citations_inferred,
-        finish_reason="stop", abstained=parsed.abstained, empty_hits=False,
+        finish_reason=finish, abstained=parsed.abstained, empty_hits=False,
         supplied=evidence.allowed_citations, doc_ids=evidence.doc_ids,
     )
 
