@@ -1987,7 +1987,7 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_split_none_by_guess
     between its steps; a job number used again, whose runs are split by guess, or called good; two bad runs of one day counted as two days; a job
     still running or a continuation record counted as a run; a number of the question that gives way to the site's; a cut list without its total."""
     records = [
-        *_ended(75, "PAY01", "J1", "SYSA", "0004", "S0C7", "S0C4", "0000"), *_ended(75 + 2.5 / 3600, "PAY01", "J9", "SYSA", "0000"),
+        *_ended(99, "PAY01", "J1", "SYSA", "0004", "S0C7", "S0C4", "0000"), *_ended(99 + 2.5 / 3600, "PAY01", "J9", "SYSA", "0000"),
         *_ended(60 - 1 / 3600, "PAY01", "J2", "SYSA", "0012", "0000"), *_ended(25, "PAY01", "J2", "SYSA", "0000", "0012"),
         *_ended(48, "PAY01", "J2", "SYSB", "0004"), *_ended(2, "PAY01", "J4", "SYSA", "U4038", "0000"), *_ended(5, "PAY01", "J3", "SYSA", "0008"),
         *_ended(1, "PAY01", "J5", "SYSA", "0016", ends=False), *_ended(3, "GOOD", "J6", "SYSA", "0000"), *_ended(200, "PAY01", "J0", "SYSA", "S222")]
@@ -2003,16 +2003,16 @@ def test_the_searches_over_whole_jobs_find_every_bad_run_and_split_none_by_guess
         ("2027-01-01T10:00:00+0200", "began J4", "PAY01", "SYSA", "J4", 1, "", "U4038", 6), ("2027-01-01T07:00:00+0200", "began J3", "PAY01", "SYSA", "J3", 1, 8, "", 6),
         ("2026-12-30T00:00:01+0200, 2026-12-31T11:00:00+0200", "began J2", "PAY01", "SYSA", "J2", 2, 12, "", 6),
         ("2026-12-30T12:00:00+0200", "began J2", "PAY01", "SYSB", "J2", 1, 4, "", 6),
-        ("2026-12-29T09:00:00+0200", "began J1", "PAY01", "SYSA", "J1", 1, "", "S0C7", 6),
-        ("2026-12-29T08:59:57+0200", "began J9", "PAY01", "SYSA", "J9", 1, 0, "", 6)]
-    bad = ("PAY01", "SYSA", 6, 4, 1, 2, "2026-12-29 abend S0C7, 2026-12-29 code 12 (one of 2 runs), 2027-01-01 abend U4038, 2027-01-01 code 8",
+        ("2026-12-28T09:00:00+0200", "began J1", "PAY01", "SYSA", "J1", 1, "", "S0C7", 6),
+        ("2026-12-28T08:59:57+0200", "began J9", "PAY01", "SYSA", "J9", 1, 0, "", 6)]
+    bad = ("PAY01", "SYSA", 6, 4, 1, 2, "2026-12-28 abend S0C7, 2026-12-29 code 12 (one of 2 runs), 2027-01-01 abend U4038, 2027-01-01 code 8",
            "2027-01-01T10:00:00+0200", "abend U4038", 1)
     other = ("PAY01", "SYSB", 1, 1, 0, 1, "2026-12-30 code 4", "2026-12-30T12:00:00+0200", "code 4", 2)
     # Two days for certain. The two runs of J2 may have ended badly on two more, as they did, the first after midnight.
     assert rows("smf_fixed_failed_jobs") == rows("smf_fixed_failed_jobs", at_least_days=4) == [bad]
     assert rows("smf_fixed_failed_jobs", at_least_days=5) == []
     assert rows("smf_fixed_failed_jobs", code_from=4) == [(*bad[:-1], 2), other]
-    assert [row[3:7] for row in rows("smf_fixed_failed_jobs", code_from=4096)] == [(2, 0, 2, "2026-12-29 abend S0C7, 2027-01-01 abend U4038")]
+    assert [row[3:7] for row in rows("smf_fixed_failed_jobs", code_from=4096)] == [(2, 0, 2, "2026-12-28 abend S0C7, 2027-01-01 abend U4038")]
     # Without the optional names: abends only, no column for what the site does not name, and two systems with one number are not told apart. A cut
     # list says how many there are; where Splunk runs out of memory for that, the total is missing and no row is.
     gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf30": {**SMF_NAMES["smf30"], "job_end_value": "5", "job_number": "F_JNM"}}, max_rows=20), transport=fake.transport())
