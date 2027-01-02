@@ -21,10 +21,11 @@ from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
 from rosetta.agent.elsewhere import answered, missed, shown_by_rows, text_names
-from rosetta.agent.follow import Found
+from rosetta.agent.follow import Found, Search
 from rosetta.agent.live_state import (
     NAME_REFUSED,
     NOT_CATALOGED_TEXT,
+    ZosObservation,
     member_prefix,
 )
 from rosetta.agent.source_result import SourceRead, age_text
@@ -134,6 +135,7 @@ KINDS_SEVERAL: Final = (
 )
 # After the look for a member in several kinds, for the prompts; the reader gets the sentences before it (`follow.Found`).
 FOUND_RULE: Final = "What was read holds for that one member alone: say which it is, and never mix it with another of the same name."
+FOUND_HELD_RULE: Final = "Say so: what it holds is not known here, and no other member of that name stands for it."
 FOUND_NONE_RULE: Final = "Say where it was looked for, and ask in which library it is."
 ANSWER_KIND: Final = "Kind of library that was chosen for this question: {kinds}."
 WHICH_KIND: Final = "Which kind of library do you mean? Name one of: {kinds}. No library was read for this answer."
@@ -372,14 +374,13 @@ _TIME_RE = re.compile(
 
 @dataclass(frozen=True)
 class Look:
-    """A request for one member in several kinds of library: the kinds as the site calls them, by system the libraries of each
-    that were not looked in yet, and the first name of all, by which the request is checked as any other."""
+    """A request for one member in several kinds of library: the kinds as the site calls them, by system the libraries of each,
+    and the first name of all, by which the request is checked as any other."""
 
     member: str
     kinds: tuple[str, ...]
     groups: Mapping[str, tuple[tuple[str, ...], ...]]
     first: str
-    done: bool = False  # all of them were looked in before
 
 
 @dataclass(frozen=True)
@@ -619,7 +620,7 @@ class Guidance:
         self._no_system = False  # whether a kind of library was asked for while no system is known
         self._chosen: dict[str, None] = {}  # the kinds a request named and the question does not
         self._open_kinds: tuple[str, ...] = ()  # kinds between which only the user can choose
-        self._found: list[Found] = []
+        self._looks: list[Search] = []
         self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
         self._full = [(library, member) for library, member in _FULL_RE.findall(names_apart(said[-1]).upper())
@@ -772,7 +773,7 @@ class Guidance:
             KINDS_HEADING, listed_kinds, KINDS_RULE.format(kind=roles[0].name.upper(), system=on), *([] if one else [KINDS_NO_SYSTEM]),
             *([KINDS_SEVERAL.format(kind=roles[0].name.upper(), other=roles[1].name.upper())] if several and roles[1:] else [])])
 
-    def look(self, action: Action, asked: Collection[SourceRead], made: Sequence[Observation], system: str = "") -> Look | str | None:
+    def look(self, action: Action, made: Sequence[Observation], system: str = "") -> Look | str | None:
         """What a request that names several kinds of library, `PROCLIB|JCLLIB(MEMBER)`, asks for; the refusal text's key when it cannot
         be made, and None for every other request. A full name that the question gives for the member is looked for alone."""
         name = (action.args or {}).get(TOOLS[action.tool].names or "") if action.tool in (*_CONTENT_TOOLS, "member_list") else None
@@ -795,24 +796,33 @@ class Guidance:
             return "kind_no_system"
         member = members.pop()
         own = tuple(dict.fromkeys(library for role in roles for library in self._own(role, member)))
-        looked = {name for one in self._found for name in (one.read, *one.also, *one.without, *one.unsure)}
-        groups = {one.name: tuple(tuple(library for library in order if self._on(one, f"{library}({member})") not in looked)
-                                  for order in ([own] if own else [self.map.libraries(role, one) for role in roles]))
+        groups = {one.name: (own,) if own else tuple(self.map.libraries(role, one) for role in roles)
                   for one in (self.map.systems if system else self._in_turn(member, made))}
         here = [groups.get(bare(system), ())] if system else groups.values()
-        names = [f"{library}({member})" for kinds in here for order in kinds for library in order]
-        if not names and not looked:
-            return "kind_not_there"
-        tried = {one.key for one in asked}
-        first = next((one for one in names if on_system(bare(system), one) not in tried), "")
-        return Look(member, tuple(role.name for role in roles), groups, first or next(iter(names), "") or split_system(min(looked))[1], not first)
+        first = next((f"{library}({member})" for kinds in here for order in kinds for library in order), "")
+        return Look(member, tuple(role.name for role in roles), groups, first) if first else "kind_not_there"
 
-    def note_found(self, found: Found) -> None:
-        self._found.append(found)
+    def note_look(self, search: Search) -> None:
+        """A look that was made, beside the others: of two for one member of which one covers the other, only that one is told of."""
+        def covers(one: Search, other: Search) -> bool:
+            return one.member == other.member and {*other.kinds} <= {*one.kinds} and {
+                system for system, _ in other.groups} <= {system for system, _ in one.groups}
+
+        if wider := next((one for one in self._looks if covers(one, search)), None):
+            wider.sent |= search.sent
+            wider.stop = search.stop if search.stop != "finished" else wider.stop
+            return
+        search.sent.update(*(one.sent for one in self._looks if covers(search, one)))
+        self._looks = [*(one for one in self._looks if not covers(search, one)), search]
+
+    def _found(self, made: Sequence[Observation]) -> list[Found]:
+        """What each look for one member gives by all that the turn read, also after it."""
+        calls = [obs for obs in made if isinstance(obs, ZosObservation)]
+        return [found for one in self._looks if (found := one.known(calls, asks=False))]
 
     def _looked(self) -> set[str]:
         """What the calls of a look for one member asked for: its own sentence says what they showed."""
-        return {obs.target for found in self._found for obs in found.observations}
+        return {name for one in self._looks for name in one.sent}
 
     def _fitting_kinds(self, observations: Sequence[Observation]) -> list[Role]:
         assert self.map is not None
@@ -908,11 +918,12 @@ class Guidance:
         return "\n".join([
             *self._resolved_lines(observations),
             *([MAP_MOVED, *(f"- {asked}: {read}" for asked, read in replaced)] if replaced else []),
-            *self._found_lines(),
+            *self._found_lines(observations),
         ])
 
-    def _found_lines(self) -> list[str]:
-        return [f"{one.text()} {FOUND_RULE if one.read else FOUND_NONE_RULE}" for one in self._found]
+    def _found_lines(self, observations: Sequence[Observation]) -> list[str]:
+        return [f"{one.text()} {FOUND_RULE if one.read else FOUND_HELD_RULE if one.those('there') else FOUND_NONE_RULE}"
+                for one in self._found(observations)]
 
     def given(self, observations: Sequence[Observation]) -> str:
         """The site's own names, each of which counts as named (`dataset_named`): those of its
@@ -938,10 +949,11 @@ class Guidance:
             return ()
         asked: dict[tuple[str, ...], list[str]] = {}
         meant = tuple(one.name for one in self._systems)
+        listed = {name for one in self._found(observations) if one.read for name in one.sent} - {
+            obs.target for obs in observations if obs.tool in _CONTENT_TOOLS and obs.has_content}
         for obs in observations:
             library = obs.target.partition("(")[0]
-            if obs.tool not in DATASET_TOOLS or any(library == own for own, _ in self._full) or any(
-                    obs in one.observations and one.read and obs.target != one.read for one in self._found):
+            if obs.tool not in DATASET_TOOLS or any(library == own for own, _ in self._full) or obs.target in listed:
                 continue
             having = [one.name for one in self.map.systems if obs.target in dict(self.map.facts_names(one)) or any(
                 library in self.map.libraries(role, one) for role in self.map.roles)]
@@ -1030,13 +1042,19 @@ class Guidance:
         meant = here if system else self._in_turn(member, made)
         asked_as = on_system(system, name)
 
-        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if one_place
-                 else {one.key for one in asked}) | {name for one in self._found for name in one.without}
-        gone = self._missed(made) | {name for one in self._found for name in one.without} if one_place else tried
+        looks = self._found(made)
+        not_there = {name for one in looks for name in one.those("absent")}
+        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if one_place else {one.key for one in asked}) | not_there
+        gone = self._missed(made) | not_there if one_place else tried
         kept = asked_as in self._given
         own = self._own(role, member)
-        if library in own or any(asked_as in (one.read, *one.also) for one in self._found):
+        holding = [name for one in looks for name in one.those("read", "there")]
+        if library in own or asked_as in holding:
             return action, ""
+        if content and match and not own and (one_held := next((name for name in holding for one in meant for of in self.map.libraries(role, one)
+                                                             if target(of) == name), "")):
+            # Where a look saw that a library of the kind holds the member, the kind means that one.
+            return replace(action, args={**(action.args or {}), key: split_system(one_held)[1]}), ""
         left = [one for one in own if target(one) not in (gone if match or kept else tried)]
         if left or (own and match):
             mine = (left or own)[0]
@@ -1111,7 +1129,7 @@ class Guidance:
         first = next((obs for obs in made if obs.tool in DATASET_TOOLS), None)
         if self.map is None or first is None:
             return None
-        look = next((one for one in self._found if first in one.observations), None)
+        look = next((one for one in self._found(made) if first.target in one.sent), None)
         return "hit" if (look.read if look else first.has_content) else "miss"
 
     # ---- the turn's requests ----
@@ -1177,7 +1195,7 @@ class Guidance:
         turn asked for brought nothing that another read of the turn did not bring."""
         failed = [*self._wanted, *(obs.target for obs in observations
                                    if obs.tool in DATASET_TOOLS and not obs.has_content and obs.target not in self._looked())]
-        missed = any(not _brought(target, observations) for target in failed) or any(not one.read for one in self._found)
+        missed = any(not _brought(target, observations) for target in failed) or any(not one.read for one in self._found(observations))
         if self.map is not None and (
                 section := self.map_section(observations, planning=False)):
             names = dict.fromkeys(self._on(system, name) for system in (*self.systems(), *self._reached(observations))
@@ -1185,9 +1203,9 @@ class Guidance:
                                   for name in self.map.libraries(role, system))
             return SiteNote(
                 tuple(names)[:NAMES_SHOWN_MAX], max(0, len(names) - NAMES_SHOWN_MAX), failed=missed and not self.question(observations),
-                convention="\n".join([section, *self._resolved_lines(observations), *self._found_lines()]),
+                convention="\n".join([section, *self._resolved_lines(observations), *self._found_lines(observations)]),
                 moved=self._replaced(observations),
-                systems=(*self._asked_of(observations), *(one.text() for one in self._found), *self._chose(observations),
+                systems=(*self._asked_of(observations), *(one.text() for one in self._found(observations)), *self._chose(observations),
                          *filter(None, [self._not_looked_for(observations)])),
                 ages=self._ages(observations))
         if not self.names or not missed:

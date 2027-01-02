@@ -1342,7 +1342,6 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "find", "follow_there",  # decide the names; their reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
-        "on", "on",     # the look for one member, on the first system and on each other one
         "read",         # in `read_once`, which an investigation reads through too...
         "read_once",    # ...and this stage's one read
         "search",

@@ -49,10 +49,11 @@ class _Planner:
                           finish_reason="stop")
 
 
-def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "member_list"), manual=MANUAL, before=(), lists=False):
+def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "member_list"), manual=MANUAL, before=(), lists=False, codes=None):
     """(names sent to the bridge, the ledger, the planning prompts); `there` maps the names that
     exist to their text, and every other one is refused as the security product does. `before` are
-    the user's earlier messages, which the turn does not search. With `lists` every library gives its members."""
+    the user's earlier messages, which the turn does not search. With `lists` every library gives its members.
+    `codes`: how the call for a name ends, "cut" for a list that leaves its members out."""
     sent, planner = [], _Planner(*asks)
     there = dict(there)
 
@@ -60,6 +61,10 @@ def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "memb
         sent.append(asked.key)
         kind = {"member_list": live_state.ZosListing, "dataset_lines": live_state.ZosLines}.get(asked.tool, live_state.ZosObservation)
         target = asked.shown
+        if (code := (codes or {}).get(target)) and code != "cut":
+            return kind(target=target, outcome={"not_readable": "not_found", "denied": "denied"}.get(code, "unavailable"), code=code)
+        if code:
+            return kind(target=target, outcome="truncated", code="row_cap", body="MEMBERS\nOTHER", members=1, named=frozenset({"OTHER"}))
         if lists and asked.tool == "member_list":
             rows = [name.partition("(")[2][:-1] for name in there if name.startswith(target[:-2])]
             return kind(target=target, outcome="complete", body="\n".join(["MEMBERS", *rows]), members=len(rows), named=frozenset(rows), named_all=True)
@@ -415,17 +420,54 @@ def test_a_member_without_a_kind_is_looked_for_in_several_as_one_call_and_never_
                     "OPS.SHARED.PROCLIB(BACKUP)", "BATCH.PROD.JCLLIB(BACKUP*)", "BATCH.PROD.JCLLIB(BACKUP)"]
     says = ("BACKUP was looked for in these kinds of library: parmlib, proclib, jcllib. OPS.SHARED.PROCLIB(BACKUP) is the first that holds "
             "it, and the one that was read. A member of that name is also there, and was not read: BATCH.PROD.JCLLIB(BACKUP).")
-    assert says in prompts[1] and says in ledger.text() and f"{says} What was read holds for that one member alone" in ledger.site.statement()
+    assert says in prompts[1] and f"{says} What was read holds for that one member alone" in prompts[1]
+    # Read after the look, it is no longer one that was not read.
+    assert says.replace("is also there, and was not read", "was also read") in ledger.text()
     assert "Next in the site's order" not in prompts[1] and ledger.first_read == "hit" and not ledger.site.failed
     assert "Kind of library that was chosen for this question: jcllib (production jobs)." in ledger.text()
 
 
-def test_a_look_in_several_kinds_sends_no_more_refused_names_than_a_member_that_is_followed():
-    """Without lists each miss counts against the person; what was not looked at is said."""
-    sent, ledger, prompts = _run("What does BACKUP do on SYSB?", *["PARMLIB|PROCLIB(BACKUP)"] * 2, there=_BACKUP, catalogue=("dataset_read",))
-    assert sent[:2] == ["OPS.SYSB.PARMLIB(BACKUP)", "OPS.PROD.PARMLIB(BACKUP)"] and len(sent) == 3
-    assert ("Not looked at, because two requests were refused or found nothing: SYS1.PARMLIB(BACKUP), OPS.SYSB.PROCLIB(BACKUP), "
-            "OPS.SHARED.PROCLIB(BACKUP).") in prompts[1] and ledger.site.failed
+_FIRST = "OPS.SYSB.PROCLIB(BACKUP)"
+_NOT_LISTED = [f"{library}(BACKUP{end})" for library in ("OPS.SYSB.PROCLIB", "OPS.SHARED.PROCLIB") for end in ("", "*")]
+_ALL = {name: "//BACKUP PROC" for name in (_FIRST, *_BACKUP, "OPS.SYSA.PROCLIB(BACKUP)")}
+
+
+@pytest.mark.parametrize("on", [" on SYSB", ""])
+@pytest.mark.parametrize("asks", [["PROCLIB|JCLLIB"] * 3, ["PARMLIB|PROCLIB", "PROCLIB|JCLLIB"], ["PROCLIB|LINKLIB", "JCLLIB|PROCLIB"], ["PROCLIB|JCLLIB", "PROCLIB"]])
+def test_a_request_that_repeats_or_overlaps_a_look_gives_what_that_look_found(asks, on):
+    """Kills: the copy that the first library hides, or the member of another system, read in its place."""
+    sent, ledger, _ = _run(f"What does BACKUP do{on}?", *[f"{one}(BACKUP)" for one in asks], there=_ALL, lists=True)
+    held = _FIRST if on else "OPS.SYSA.PROCLIB(BACKUP)"
+    assert [name for name in sent if "*" not in name] == [held] and len(sent) == len(set(sent))
+    assert set(re.findall(r"(\S+) is the first that holds it", ledger.text())) <= {held} and f"{held} " in ledger.text()
+
+
+@pytest.mark.parametrize(("codes", "lists", "reads", "says"), [
+    *(({_FIRST: code}, True, [_FIRST], f"{_FIRST} holds it, and its text could not be read.") for code in ("timeout", "upstream_error", "not_readable")),
+    ({"OPS.SYSB.PROCLIB(BACKUP*)": "not_readable"}, True, ["OPS.SHARED.PROCLIB(BACKUP)"], "OPS.SHARED.PROCLIB(BACKUP) was read. These come before it"),
+    ({_FIRST: "timeout"}, False, [_FIRST, "OPS.SHARED.PROCLIB(BACKUP)"], "OPS.SHARED.PROCLIB(BACKUP) was read. These come before it"),
+    ({"OPS.SYSB.PROCLIB(BACKUP*)": "cut", _FIRST: "not_readable"}, True, [_FIRST, "OPS.SHARED.PROCLIB(BACKUP)"], "OPS.SHARED.PROCLIB(BACKUP) was read. These come before it"),
+    # A name that is not on the site's list is never sent to z/OS, so it uses up nothing.
+    (dict.fromkeys(_NOT_LISTED, "denied"), True, ["OPS.SYSB.PROCLIB(BACKUP)", "OPS.SHARED.PROCLIB(BACKUP)", "BATCH.PROD.JCLLIB(BACKUP)"],
+     "BATCH.PROD.JCLLIB(BACKUP) was read. These come before it"),
+], ids=["timeout", "error", "refused", "no-list", "lists-off", "cut-list", "not-listed"])
+def test_first_is_said_only_where_every_library_before_it_was_seen(codes, lists, reads, says):
+    sent, ledger, prompts = _run("What does BACKUP do on SYSB?", *["PROCLIB|JCLLIB(BACKUP)"] * 2, there=_ALL, lists=lists, codes=codes,
+                                 catalogue=("dataset_read", *["member_list"] * lists))
+    assert [name for name in sent if "*" not in name] == reads
+    assert says in prompts[1] and says in ledger.text() and ("is the first" in ledger.text()) is ("is the first" in says)
+    assert ("the member meant may be there: OPS.SYSB.PROCLIB(BACKUP)" in ledger.text()) is ("These come" in says)
+
+
+@pytest.mark.parametrize("calls", [1, 2, 3])
+@pytest.mark.parametrize("asks", [["PARMLIB|PROCLIB|JCLLIB"] * 4, ["PARMLIB|LINKLIB", "PROCLIB|JCLLIB", "PARMLIB", "PROCLIB"], ["PARMLIB", "PARMLIB|PROCLIB", "PROCLIB", "JCLLIB"]])
+def test_a_question_without_a_kind_has_no_more_names_refused_than_it_has_calls(asks, calls):
+    """As with one kind after the other: more would keep the person's next own name back (mcp/refused_names.py)."""
+    for query in ("What does BACKUP do on SYSB?", "What does BACKUP do?"):
+        for catalogue in (("dataset_read",), ("dataset_read", "member_list")):
+            sent, ledger, _ = _run(query, *[f"{one}(BACKUP)" for one in asks], catalogue=catalogue, settings=_settings(tool_research_max_zos_calls=calls))
+            assert len(sent) == min(calls, 2 if "|" in asks[-1] else 3) and ledger.site.failed
+            assert "|" not in asks[0] or "Not looked at, because names were refused before: " in ledger.text()
 
 
 @pytest.mark.parametrize(("query", "asked", "sent", "says"), [

@@ -464,8 +464,13 @@ take names from. A site has naming rules and system symbols; a model applies suc
   - Each planning prompt that offers a data set read lists every kind of library. The model chooses the kind, code makes the
     name, and the answer states the choice. A kind that the file does not have is refused unsent.
   - For a member without a kind the model may name several kinds in one request. Code looks in them in that order, one system
-    after the other, by member lists first: one z/OS call, at most 12 reads, ended by two names that were refused or not found.
-    The first member found is read; others of that name are stated and not read. Two kinds without a member are asked back.
+    after the other, by member lists first: one z/OS call, at most 12 reads. The first member found is read; others of that
+    name are stated and not read. Two kinds without a member are asked back.
+  - What such looks know is worked out from all calls of the turn. None asks twice, and a repeated or overlapping one gives what
+    was found. "First" is said only when every library before it was seen not to hold the member; where the first holder
+    cannot be read, no other member stands for it.
+  - Each refused name counts as a z/OS call, and after two in the turn a look sends none but to a library that can be read. So a
+    question has no more names refused than it has calls, as with one kind after the other.
   - The file may give a pattern with products and kinds. Loading makes the kinds of it, so it opens no name that a list of the
     same libraries would not.
 

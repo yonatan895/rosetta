@@ -583,6 +583,10 @@ def test_a_kind_of_library_is_the_one_of_the_system_the_read_goes_to():
                            {"dataset": "SYS1.PARMLIB(IEASYS00)", "system": "SYST"}, {"dataset": "SYS1.PARMLIB(IEASYS00)", "system": "SYSA"},
                            there={"SYST:OPS.SYST.PARMLIB(IEASYS00)": "A", "SYSA:OPS.SYSA.PARMLIB(IEASYS00)": "B"})
     assert sent == ["SYST:OPS.SYST.PARMLIB(IEASYS00)", "SYSA:OPS.SYSA.PARMLIB(IEASYS00)"]
+    # A member that one system holds is not looked for on the next one when the same is asked again.
+    held = ["SYSA:BATCH.PROD.JCLLIB(PAY1)", "SYST:BATCH.TEST.JCLLIB(PAY1)"]
+    assert _research("What does PAY1 do?", *[{"dataset": "JCLLIB|LINKLIB(PAY1)"}] * 2, there=dict.fromkeys(
+        [*held, *(name.replace(")", "*)") for name in held)], "//PAY1 JOB"))[0] == [held[0].replace(")", "*)"), held[0], "SYSA:OPS.RESA01.LINKLIB(PAY1*)"]
 
 
 def test_a_member_is_followed_on_its_own_system_and_the_answer_says_why_that_one():
