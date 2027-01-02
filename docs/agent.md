@@ -2006,10 +2006,10 @@ the agent's streaming `POST /v1/chat` and keeps no state of its own. The only co
   supplied and not cited is no source. The label is `source-matched` or `inferred, not grounding`. Nothing becomes a link: a name
   that looks like an address gets `Citation: ` in front.
 - <a id="references-by-source"></a>*References by source* (`OPENWEBUI_REFERENCES_ENABLED`, off). `[#37]` becomes a small number, in
-  order of first appearance. When the answer has ended, a click on it opens that excerpt. One section, **References**, replaces the lists of
-  citations and numbers: pages by document, then live reads. "number only" marks a page that the model numbered but did not
-  cite; it is no citation. An index such as `TBL[1]` is no link. From a hidden last line the Pipe restores the agent's text for the next
-  request. `/v1/answer` does not change.
+  order of first appearance. When the answer has ended, a click on it opens that excerpt; after a stop or a failure without excerpts it
+  stays text. One section, **Citations:**, replaces the two lists: pages by document, then live reads. "number only" marks a page that the
+  model numbered but did not cite; it is no citation. `TBL[1]` is no link. The next request has the agent's list in place of the
+  section, and the small numbers.
 - *The chart* of each [call map](#call-charts) stands folded below the sources: how to read it and what is missing, then the picture, which the browser draws without internet. The next request does not carry it.
 - *The complete text* of a [program that the user asked to see](#complete-text) stands folded below the sources, one block each: the head
   first, then the text in a code block that nothing in it can close. It is removed before the chat is sent again.

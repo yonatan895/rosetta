@@ -374,10 +374,11 @@ _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agen
 
 # References by source (docs/agent.md#references-by-source), while RAG_REFERENCES_BY_SOURCE=true: the numbers of an answer count
 # from 1 by first appearance, each is the place of its excerpt among the sources sent (what Open WebUI opens for [n]), and one
-# section grouped by document takes the place of the lists. Behind it stands a Markdown link definition, which a browser
-# does not draw: with it the Pipe gives the agent the earlier answer as the agent wrote it.
+# section grouped by document takes the place of the lists. Its heading is one that `_CitationsFilter` always hides in a model's
+# text, so that outside code it is the Pipe's own: an earlier answer goes to the agent with the agent's list in its place.
 BY_SOURCE_ENV = "RAG_REFERENCES_BY_SOURCE"
-REFERENCES_HEADING = "### References"
+SECTION_HEADING = "### Citations:"
+NONE_CITED = "No manual page was cited."
 NUMBER_ONLY = " · number only"
 NUMBER_ONLY_MEANS = "“number only”: the text has the number, but the model did not list this page as a source."
 NUMBER_ONLY_LABEL = "number only, not listed by the model"
@@ -385,6 +386,7 @@ NO_PAGE = "no page named"
 NO_SUCH_EXCERPT = "**No excerpt**"
 NO_SUCH_NUMBER = "the model wrote {index}, a number that no excerpt had"
 NO_SUCH_TEXT = "The model was given no excerpt with this number."
+TEXT_LOST = "The text of this excerpt did not arrive."
 READ_LIVE = "**{label}, read live**"
 READ_IN_PART = ", in part"
 # The agent's list with ANSWER_EXCERPT_NUMBERS_ENABLED (agent/excerpt_numbers.py NUMBERS_HEADING), which the section replaces.
@@ -400,12 +402,6 @@ MARKER_MAX_CHARS = 208
 _PIECE = re.compile(r"\n|`+|~+|\[|[^\n`~\[]+")
 _LEAD = re.compile(r"[ \t>]*")
 _LIST_LINE = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])[ \t]")
-# The definition: the section's length, the place in it of each citation, then for each changed marker the characters since the
-# one before, ' where a blank was put before it, and what stood there.
-_KEPT_OPEN = '\n\n[rosetta-references]: # "'
-_KEPT = re.compile(r'\n\n\[rosetta-references\]: # "([0-9]{1,7}) ([0-9,]*) ([^"\n]*)"')
-_KEPT_MARKER = re.compile(r"([0-9]{1,8})('?)(?:([#=!])([0-9#, \t]+)|([eL])((?:[0-9]+:[0-9]+,?)*))")
-_TAKEN_OUT = chr(0xE000)  # a private-use character, only within _without_small
 
 # Whether the agent may record a turn (docs/agent.md#temporary-chats): it keeps none that this Pipe
 # does not state as an ordinary chat's. An ordinary chat's call carries the header, which an older
@@ -900,7 +896,7 @@ def _stored_answer(text: str) -> tuple[str, str, str]:
     summary block; and the line that a summary failed, which stands last and stays in the chat the agent reads."""
     body, _, added = split_reference(text)
     text, block = _take_compact(body + added)
-    text = _as_the_agent_wrote(_without_folded(text))
+    text = _with_the_agents_list(_without_folded(text))
     body = text.rstrip()
     if body.endswith(_COMPACT_FAILED):
         return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
@@ -1781,6 +1777,10 @@ class _CitationsFilter:
         if terminated:
             self._newlines += 1
 
+    @property
+    def in_code(self) -> bool:
+        return self._fence
+
     # What references by source (`_BySource`) does otherwise.
     def rest(self, text: str) -> str:
         """Text of this Pipe behind the model's."""
@@ -1789,9 +1789,6 @@ class _CitationsFilter:
     def listed(self, final: dict[str, Any], agent_list: list[str], pending: str) -> str:
         """The lists under the text, or its pending line ends."""
         return agent_list[0] if agent_list else pending
-
-    def kept(self) -> str:
-        return ""
 
     def sources(self, final: dict[str, Any], label: str | None = None) -> list[dict[str, Any]]:
         return _source_events(final, label)
@@ -1809,8 +1806,6 @@ class _Markers:
         self._held = ""
         self._run = ("", 0)
         self._fence = ("", 0)
-        self._begun = False  # the text has begun: Open WebUI takes the blanks before it away
-        self.gap = 0  # characters shown since the last marker that was changed
         self._listed = False  # a list goes on
         self._after_blank = True  # before this line stood a blank one or indented code
         self._new_line()
@@ -1847,23 +1842,14 @@ class _Markers:
                 if marker is None:
                     self._passed(piece)
                 else:
-                    (piece, kind), at = self._marker(marker[0]), marker.end()
-                    if kind:
-                        out.append(piece)
-                        # Of an escaped marker only its first two characters count as changed.
-                        self.gap = len(piece) - 2 if kind == "e" else 0
-                        continue
+                    piece, at = self._marker(marker[0]), marker.end()
             else:
                 self._end_run()
                 self._passed(piece)
             out.append(piece)
-            counted = piece if self._begun else piece.lstrip()
-            self._begun = self._begun or bool(counted)
-            self.gap += len(counted)
         return "".join(out)
 
-    def _marker(self, marker: str) -> tuple[str, str]:
-        """What is shown for a marker, and its kind; "" where it stays as it is."""
+    def _marker(self, marker: str) -> str:
         before, last = self._last
         adjacent = self._after_reference
         placed = not self._equals and (adjacent or last.isspace() or (last == "(" and before.isspace()))
@@ -1878,7 +1864,7 @@ class _Markers:
         self._passed("]")
         self._unsure = kind in ("#", "=")
         self._after_reference = kind in ("#", "=", "!") or (told and bool(placed))
-        return shown, kind
+        return shown
 
     def _is_code(self) -> bool:
         return self._indent >= 4 and self._after_blank and not self._listed
@@ -1949,45 +1935,6 @@ def _linked(text: str) -> str:
     return re.sub(r"\\(?=\[[0-9])", "", text)
 
 
-def _numbers_list(counted: str, numbers: dict[int, int], entries: list[_Entry]) -> str:
-    """The agent's list of excerpt numbers (agent/excerpt_numbers.py `lines`), from the section's pages. `counted`: the
-    excerpts in it with the place of the page in the section, where these are not the numbers of the text."""
-    of_number = {number: place for place, entry in enumerate(entries) for number in entry.numbers}
-    places = {int(index): int(place) for index, place in (one.split(":") for one in counted.split(","))} if counted else {
-        index: of_number[number] for index, number in numbers.items() if number in of_number}
-    by_cite: dict[str, list[int]] = {}
-    for index in sorted(places):
-        if places[index] < len(entries):
-            by_cite.setdefault(entries[places[index]].cite, []).append(index)
-    lines = "".join(f"\n- [{', '.join(f'#{index}' for index in numbered)}] {cite}" for cite, numbered in by_cite.items())
-    return f"\n\n**Excerpt numbers in the text** (placed by the model, not checked):{lines}" if lines else ""
-
-
-class _Entry(NamedTuple):
-    numbers: list[int]
-    cite: str
-    listed: bool
-
-
-def _section_entries(section: str) -> list[_Entry]:
-    """The pages of the documents in a section, which stand first; what follows them has no number and is no citation."""
-    found: list[_Entry] = []
-    group = ""
-    for line in section.split("\n"):
-        if line == NO_SUCH_EXCERPT:
-            break
-        if line.startswith("**"):
-            group = _linked(line[2:-2])
-        elif line.startswith("- "):
-            numbers = re.match(r"(?:\[[0-9]+\] )*", line[2:])
-            assert numbers is not None
-            listed = not line.endswith(NUMBER_ONLY)
-            page = _linked(line[2 + numbers.end():].removesuffix("" if listed else NUMBER_ONLY))
-            found.append(_Entry([int(n) for n in re.findall("[0-9]+", numbers[0])],
-                                group if page == NO_PAGE else f"{group}, {page}", listed))
-    return found
-
-
 def _document(cite: str, excerpt: dict[str, Any] | None) -> str:
     """The part of a citation that names its document; the heading and the page follow it behind a comma."""
     named = f"{excerpt.get('doc_id')} {excerpt.get('title')}".strip() if excerpt else ""
@@ -2015,67 +1962,32 @@ def _live_groups(final: dict[str, Any]) -> list[str]:
                                     for name, (when, part) in reads.items()) for head, reads in groups.items()]
 
 
-def _as_the_agent_wrote(text: str) -> str:
-    """An earlier answer with the agent's own markers and lists in place of the small numbers and the section."""
-    kept = None
-    start = text.rfind(_KEPT_OPEN)
-    if start >= 0:
-        kept = _KEPT.match(text, start)
-    if kept is None:
-        return _without_small(text) if os.environ.get(BY_SOURCE_ENV) == "true" else text
-    cut = start - int(kept[1])
-    body, section, rest = text[:max(cut, 0)], text[max(cut, 0):start], text[kept.end():]
-    if section and not section.startswith(f"\n\n{REFERENCES_HEADING}\n"):  # somebody edited the answer
-        body, _, section = text[:start].rpartition(f"\n\n{REFERENCES_HEADING}\n")
-    entries = _section_entries(section)
-    listed = [int(place) for place in kept[2].split(",") if place]
-    cites = [entries[place].cite for place in listed if place < len(entries)]
-    written = _written_body(body, kept[3], entries)
-    return ((_without_small(body) if written is None else written)
-            + ("\n\n**Citations:**\n" + "\n".join(f"- {cite}" for cite in cites) if cites else "") + rest)
+_SECTION = re.compile(
+    rf"(?:^|(?<=\n\n)){re.escape(SECTION_HEADING)}(?:\n\n{re.escape(NONE_CITED)})?((?:\n\n\*\*[^\n]+\*\*(?:\n- [^\n]+)+)+)"
+    rf"(?:\n\n{re.escape(NUMBER_ONLY_MEANS)})?(?=\s*\Z|{re.escape(_READS_OPEN)}|\n\n{re.escape(_COMPACT_FAILED.strip())})")
 
 
-def _written_body(body: str, markers: str, entries: list[_Entry]) -> str | None:
-    """The body with each marker as it was; None where the body is not the one that was shown."""
-    out = []
-    numbers: dict[int, int] = {}
-    at = len(body) - len(body.lstrip())
-    out.append(body[:at])
-    for one in markers.split(";") if markers else []:
-        found = _KEPT_MARKER.fullmatch(one)
-        if found is None:
-            return None
-        gap, spaced, kind, inner, other, counted = found.groups()
-        out.append(body[at:at + int(gap)])
-        at += int(gap)
-        if other == "L":
-            out.append(_numbers_list(counted, numbers, entries))
+def _with_the_agents_list(text: str) -> str:
+    """An earlier answer with the agent's list of citations in place of the section, which says all that is in it: state of play
+    reads that list. Only a whole section outside code is the Pipe's own; any other text goes as it stands."""
+    if os.environ.get(BY_SOURCE_ENV) != "true":
+        return text
+    before, at = _CitationsFilter(), 0
+    for section in _SECTION.finditer(text):
+        before.feed(text[at:section.start()])
+        at = section.start()
+        if before.in_code:
             continue
-        if other == "e":
-            shown, was = "\\[", "["
-        else:
-            was = f"[{inner}]"
-            shown = _shown_marker(was, kind, bool(spaced), numbers)
-        if body[at:at + len(shown)] != shown:
-            return None
-        out.append(was)
-        at += len(shown)
-    return "".join([*out, body[at:]])
-
-
-def _without_small(text: str) -> str:
-    """An answer that was stopped or edited, without the numbers that count from 1: they name no excerpt of the agent's."""
-    seen = 0
-
-    def put(marker: str, kind: str, _adjacent: bool) -> str:
-        nonlocal seen
-        if kind in "!=" and marker[1:-1].isdigit() and 1 <= int(marker[1:-1]) <= seen + 1:
-            seen = max(seen, int(marker[1:-1]))
-            return _TAKEN_OUT
-        return marker
-
-    left = re.sub(f"[ \t]?{_TAKEN_OUT}", "", _Markers(put).feed(text, end=True))
-    return _linked(left) if seen else text
+        cites = []
+        for group in section[1].split("\n\n")[1:]:
+            head, *pages = group.split("\n")
+            if head == NO_SUCH_EXCERPT or head.endswith(READ_LIVE.format(label="")[2:]):
+                break
+            listed = [re.sub(r"^- (?:\[[0-9]+\] )*", "", page) for page in pages if not page.endswith(NUMBER_ONLY)]
+            cites += [_linked(head[2:-2] + ("" if page == NO_PAGE else f", {page}")) for page in listed]
+        agents = _validated_list({"citations": cites}) or ""
+        return text[:at].removesuffix("\n\n") + agents + text[section.end():]
+    return text
 
 
 class _BySource(_CitationsFilter):
@@ -2085,25 +1997,17 @@ class _BySource(_CitationsFilter):
         super().__init__()
         self._markers = _Markers(self._put)
         self._numbers: dict[int, int] = {}  # an excerpt's index in the agent's list: its small number
-        self._changed: list[str] = []
-        self._list = ""  # the agent's list of excerpt numbers, which the section replaces
-        self._references = ""
-        self._places: list[int] = []
+        self._list = False  # the agent's list of excerpt numbers has come, which the section replaces
 
     def _put(self, marker: str, kind: str, adjacent: bool) -> str:
-        spaced = adjacent and kind in "#="
-        self._changed.append(f"{self._markers.gap}{chr(39) * spaced}{kind}{'' if kind == 'e' else marker[1:-1]}")
-        return _shown_marker(marker, kind, spaced, self._numbers)
+        return _shown_marker(marker, kind, adjacent and kind in "#=", self._numbers)
 
     def feed(self, text: str) -> str:
         shown = super().feed(text)
         if self._list or not _NUMBERS_LIST.fullmatch(text) or not shown.endswith(text):
             return self._markers.feed(shown)
-        before = self.rest(shown.removesuffix(text))
-        self._list = text
-        self._changed.append(f"{self._markers.gap}L")
-        self._markers.gap = 0
-        return before
+        self._list = True
+        return self.rest(shown.removesuffix(text))
 
     def close(self) -> str:
         return self.rest(super().close())
@@ -2117,57 +2021,43 @@ class _BySource(_CitationsFilter):
     def listed(self, final: dict[str, Any], agent_list: list[str], pending: str) -> str:
         cites = list(dict.fromkeys(final["citations"])) if agent_list else []
         supplied = _by_index(final)
-        pages: dict[str, dict[str, _Entry]] = {}
+        pages: dict[str, dict[str, list[int]]] = {}  # of each document its citations, each with its numbers
         unknown = []
         for index, number in self._numbers.items():
             excerpt = supplied.get(index)
             if excerpt is None:
-                unknown.append(f"- [{number}] {NO_SUCH_NUMBER.format(index=index)}")
+                if supplied:  # without the excerpts nobody knows
+                    unknown.append(f"- [{number}] {NO_SUCH_NUMBER.format(index=index)}")
                 continue
             cite = str(excerpt.get("citation"))
-            group = pages.setdefault(_document(cite, excerpt), {})
-            group.setdefault(cite, _Entry([], cite, cite in cites)).numbers.append(number)
+            pages.setdefault(_document(cite, excerpt), {}).setdefault(cite, []).append(number)
         of_cite = {e.get("citation"): e for e in reversed(supplied.values())}
         for cite in cites:
-            pages.setdefault(_document(cite, of_cite.get(cite)), {}).setdefault(cite, _Entry([], cite, True))
+            pages.setdefault(_document(cite, of_cite.get(cite)), {}).setdefault(cite, [])
         groups = [f"**{_unlinked(document)}**\n" + "\n".join(
-            "- " + "".join(f"[{number}] " for number in entry.numbers) + _unlinked(cite[len(document) + 2:] or NO_PAGE)
-            + NUMBER_ONLY * (not entry.listed) for cite, entry in entries.items()) for document, entries in pages.items()]
-        entries = [entry for group in pages.values() for entry in group.values()]
+            "- " + "".join(f"[{number}] " for number in numbers) + _unlinked(cite[len(document) + 2:] or NO_PAGE)
+            + NUMBER_ONLY * (cite not in cites) for cite, numbers in group.items()) for document, group in pages.items()]
         groups += ["\n".join([NO_SUCH_EXCERPT, *unknown])] * bool(unknown) + _live_groups(final)
-        groups += [NUMBER_ONLY_MEANS] * any(not entry.listed for entry in entries)
-        places = {entry.cite: place for place, entry in enumerate(entries)}
-        if groups:
-            self._references = "\n\n".join(["", REFERENCES_HEADING, *groups])
-            self._places = [places[cite] for cite in final["citations"]] if agent_list else []
-        if self._list and _numbers_list("", self._numbers, entries) != self._list:
-            # The agent counted numbers in the model's own hidden list, and none that the model wrote as [#3] itself.
-            counted = [f"{index}:{places[cite]}" for shown, cite in re.findall(r"\n- \[([#0-9, ]+)\] ([^\n]*)", self._list)
-                       if cite in places for index in re.findall("[0-9]+", shown)]
-            self._changed = [one.replace("L", "L" + ",".join(counted)) for one in self._changed]
-        return ("" if agent_list else pending) + self._references + self.kept()
-
-    def kept(self) -> str:
-        """What gives the agent its own text back (`_as_the_agent_wrote`), once; "" where nothing was changed."""
-        changed, self._changed = self._changed, []
-        section, self._references = self._references, ""
-        if not changed and not section:
-            return ""
-        return f'{_KEPT_OPEN}{len(section)} {",".join(map(str, self._places))} {";".join(changed)}"'
+        groups += [NUMBER_ONLY_MEANS] * any(cite not in cites for group in pages.values() for cite in group)
+        section = ["", SECTION_HEADING, *[NONE_CITED] * (not cites), *groups] if groups else []
+        return ("" if agent_list else pending) + "\n\n".join(section)
 
     def sources(self, final: dict[str, Any], label: str | None = None) -> list[dict[str, Any]]:
         """One source for each number, in their order, so that Open WebUI opens the excerpt that the number stands for; then
-        the cited passages that have none."""
+        the cited passages that have none. None at all when no excerpt came: the numbers then stay text."""
         citations = final.get("citations")
         cites = citations if isinstance(citations, list) else []
         supplied = _by_index(final)
+        if not supplied and not cites:
+            return []
+        none = NO_SUCH_TEXT if supplied else TEXT_LOST
         events = []
         for index, number in self._numbers.items():
             excerpt = supplied.pop(index, None)
             own = f"excerpt-{index}"
             if excerpt is None:
                 events.append({"type": "source", "data": {
-                    "source": {"name": str(number), "id": own}, "document": [NO_SUCH_TEXT],
+                    "source": {"name": str(number), "id": own}, "document": [none],
                     "metadata": [{"source": own, "name": str(number)}]}})
                 continue
             cite = excerpt.get("citation")
@@ -2508,7 +2398,7 @@ class Pipe:
             cites = list(dict.fromkeys(c for e in failure.found if isinstance(c := e.get("citation"), str)))
             found = f"\n\n{FOUND}\n\n" + "\n".join(f"- {_plain(c)}" for c in cites) if cites else ""
             told = JOB_LOST if JOB_STEP in steps or (failure.text == TRUNCATED and _may_be_job(steps, request)) else failure.text
-            yield text + shown.rest(("\n\n" if shown.emitted else "") + told + found) + shown.kept()
+            yield text + shown.rest(("\n\n" if shown.emitted else "") + told + found)
             for source in shown.sources({"citations": cites, "supplied_evidence": failure.found}, FOUND_LABEL):
                 await event(source)
             # "Cut off" only when some answer text was shown before the failure; a stream
@@ -2520,7 +2410,7 @@ class Pipe:
             # Never raise into Open WebUI: it would show the exception text.
             told = JOB_LOST if not isinstance(exc, NOT_SENT) and _may_be_job(steps, request) else UNREACHABLE
             try:
-                text = shown.close() + shown.newlines() + shown.rest(("\n\n" if shown.emitted else "") + told) + shown.kept()
+                text = shown.close() + shown.newlines() + shown.rest(("\n\n" if shown.emitted else "") + told)
             except Exception:  # noqa: BLE001 - the boundary must not raise
                 text = ("\n\n" if shown.emitted else "") + told
             yield text
