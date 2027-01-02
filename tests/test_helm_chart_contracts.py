@@ -3508,7 +3508,8 @@ def test_splunk_search_makes_the_agent_the_gateways_one_caller(owui_chart, monke
     use = {k: SPLUNK_SMF30[k] for k in ("index", "sourcetype", "retention_days", "job")} | {
         "dataset": "D1", "record_type": "T1", "system": "s.SID"}
     vsam = {**use, "opened": "s.OK", "opened_value": "OK"}
-    sources = {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8", "system": "s.SID"}, "smf14_15": use, "smf62_64": vsam}
+    sources = {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8", "system": "s.SID", "job_end_value": "5", "started": "s.F9",
+                         "bad_code_from": "8"}, "smf14_15": use, "smf62_64": vsam}
     on = _splunk(owui_chart, splunk_tool={"secretName": "rag-tools-splunk", "smf": sources})
     off = _splunk(owui_chart, {"enabled": False})
     assert set(on) - set(off) == SPLUNK_KEYS
@@ -4441,8 +4442,9 @@ REFUSED = {
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-bridge"}),
         ("zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty", {"zosRead.enabledTools": ["dataset_read", "member_list"]}),
         (("toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of", "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}",
-          "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of teamTools.splunk.config"),
-         {"toolResearch.splunk.smf.smf30.job": "1st", "toolResearch.splunk.smf.smf30.good_code": "0004", "toolResearch.splunk.smf.smf30.index": "idx_other"}),
+          "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of teamTools.splunk.config",
+          "toolResearch.splunk.smf.smf30.job_end_value needs job_number: without it the runs of one job cannot be told apart"),
+         {"toolResearch.splunk.smf.smf30.job_end_value": "5", "toolResearch.splunk.smf.smf30.job": "1st", "toolResearch.splunk.smf.smf30.good_code": "0004", "toolResearch.splunk.smf.smf30.index": "idx_other"}),
     ],
     "the audit Secret in the entry's place": [
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-audit", "toolResearch.auditKey.secretName": ""}),

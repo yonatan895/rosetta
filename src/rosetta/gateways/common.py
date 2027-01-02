@@ -139,7 +139,7 @@ _ARG_TYPES: Final[dict[str, tuple[type, ...]]] = {
 # The keywords each argument type may use (besides `type` and `description`).
 _TYPE_KEYS: Final[dict[str, frozenset[str]]] = {
     "string": frozenset({"pattern", "maxLength", "enum"}),
-    "integer": frozenset({"minimum", "maximum", "enum"}),
+    "integer": frozenset({"minimum", "maximum", "enum", "default"}),  # `default` tells the caller what the handler takes
     "boolean": frozenset(),
     "object": frozenset(),
 }
@@ -155,9 +155,9 @@ def _check_property(prop: object) -> None:
         if not isinstance(prop["pattern"], str):
             raise ValueError("pattern must be a string")
         re.compile(prop["pattern"])
-    for key in ("maxLength", "minimum", "maximum"):
+    for key in ("maxLength", "minimum", "maximum", "default"):
         if key in prop and (isinstance(prop[key], bool) or not isinstance(prop[key], int)):
-            raise ValueError("maxLength, minimum and maximum must be integers")
+            raise ValueError("maxLength, minimum, maximum and default must be integers")
     if "enum" in prop:
         enum = prop["enum"]
         if not isinstance(enum, list) or not enum:

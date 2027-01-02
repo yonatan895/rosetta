@@ -1871,7 +1871,7 @@ its key is not offered. An SMF key is a list `name=value,name=value` of what you
 | Key | Names |
 |---|---|
 | all three | `index` (one of the gateway's `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job` |
-| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `system` (SMF30SID) says [on which system a step ran](team-tools.md#splunk-step-system), `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster |
+| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `system` (SMF30SID) says [on which system a step ran](team-tools.md#splunk-step-system), `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster, `job_end_value` with `job_number` turns on [searches over whole jobs](team-tools.md#splunk-whole-jobs) |
 | `TOOL_RESEARCH_SPLUNK_SMF14_15` | `dataset`, `record_type`. Optional: `system` |
 | `TOOL_RESEARCH_SPLUNK_SMF62_64` | The same. Optional too: `opened`, `opened_value`. `system` in both keys turns on [searches over data set use](team-tools.md#splunk-data-set-use) |
 

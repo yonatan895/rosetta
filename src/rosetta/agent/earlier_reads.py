@@ -80,6 +80,7 @@ _ASCII_SPACE: Final = " \t\r\n"
 # Numbers are converted only from these ASCII forms (str.isdigit also admits other scripts'
 # digits, which int() then refuses or reads): a window in days, a lag in seconds, a job id.
 _DAYS: Final = re.compile(r"[1-9][0-9]{0,2}", re.ASCII)
+_NUMBER: Final = re.compile(r"[1-9][0-9]{0,3}", re.ASCII)
 _JOB: Final = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 
 # The acquisition time as every source writes it (UTC to the second).
@@ -266,6 +267,11 @@ def _splunk_ok(
     if _DAYS.fullmatch(given.get("days", "")) is None:
         return False
     given["days"] = int(given["days"])
+    for name in getattr(offer, "numbers", ()):
+        if name in given:
+            if _NUMBER.fullmatch(given[name]) is None:
+                return False
+            given[name] = int(given[name])
     asked = splunk_tool.template_request({"template": offer.name, "parameters": given}, offers)
     if asked is None or asked.key != target:
         return False
