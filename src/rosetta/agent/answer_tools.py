@@ -44,6 +44,7 @@ from rosetta.agent.elsewhere import (
     NOT_ASKED,
     answered,
     asked_on,
+    logon_refused,
     looks,
     missed,
     not_looked_for,
@@ -53,13 +54,18 @@ from rosetta.agent.follow import (
     LISTING_TOOL,
     READS_MAX,
     Followed,
+    Found,
     Limits,
+    Search,
+    find,
     follow_there,
     in_heads,
+    refused_names,
     site_of,
     taken,
 )
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
+from rosetta.agent.follow import REFUSED_NAMES_MAX as NAMES_REFUSED_MAX
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import (
     CHANGE_TOOLS,
@@ -99,7 +105,7 @@ from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import SplunkOffer, template_named
-from rosetta.agent.tool_guidance import Guidance, SiteNote
+from rosetta.agent.tool_guidance import Guidance, Look, SiteNote
 from rosetta.agent.tool_lines import ToolLines
 from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation, ToolRecord, tools_for
 from rosetta.agent.turn_record import (
@@ -120,7 +126,7 @@ from rosetta.site_tools.contract import READS_MAX as SITE_READS_MAX
 from rosetta.tool_names import ALL_SOURCES, FILE_TOOLS, JOB_TOOLS, SITE_TOOL
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
-from rosetta.zos_names import names_apart, split_system
+from rosetta.zos_names import bare, names_apart, split_system
 from rosetta.zos_systems import HINTS_HEADING, TurnSystems
 
 if TYPE_CHECKING:
@@ -981,11 +987,12 @@ def systems_said(turn: TurnSystems | None, observations: Sequence[Observation], 
     """A ledger's `opening` and `closing`: the question which system is meant, when none is known, and where z/OS was read and was not."""
     if turn is None:
         return guide.question(observations) if guide is not None else "", ""
+    which_kind = guide.question(observations) if guide is not None else ""
     made = [obs for obs in observations if isinstance(obs, ZosObservation)]
     # Where the question names no system, those that said something: a call without an answer read nothing there.
     said = ([*filter(answered, made)] or made[:1]) if turn.open else made
     read = turn.closing([obs.target for obs in said])
-    return (turn.question() if turn.wanted and not turn.systems else "",
+    return (turn.question() if turn.wanted and not turn.systems else which_kind,
             " ".join(filter(None, (read, not_looked_for(turn, guide, observations, looked_for)))))
 
 
@@ -1673,6 +1680,30 @@ async def run_tool_research(
             limits=Limits(min(READS_MAX, _zos_left(), _live_left())),
             list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))
 
+    def _search(look: Look, system: str, look_on: bool) -> Search:
+        """The look for a member in several kinds of library, from all that the turn read. At a site with several connectors what is on none of
+        a question that names no system is looked for on the others, one after the other."""
+        calls_made = [obs for obs in observations if isinstance(obs, ZosObservation)]
+        others = systems.others(bare(system)) if systems is not None and look_on and not logon_refused(observations) else ()
+        on = [system, *(one for one in others if one in look.groups and _lane(one) not in closed)]
+        # Each refused name counts as a call, so that a question has no more of them than calls, as with one kind after the other.
+        names = min(NAMES_REFUSED_MAX, refused_names(calls_made) + ceilings["zos"] - calls["zos"])
+        return Search(
+            look.member, look.kinds, [(one, look.groups[bare(one)]) for one in on] if system else [("", kinds) for kinds in look.groups.values()],
+            Limits(min(READS_MAX, _zos_left(), _live_left()), names=names), LISTING_TOOL in catalogue, calls_made)
+
+    async def _find(search: Search, first: _Admitted, step: int) -> Found:
+        """The calls of such a look: all of them are the one request of a step."""
+        async def one_read(made: SourceRead) -> ZosObservation:
+            asked.add(made)
+            further = first.read.further or made.system != first.read.system
+            result = cast(ZosObservation, await _read_one(
+                _Admitted(replace(made, further=further), 0, _lane(made.system)), step, False, None))
+            take_in(observations, result)
+            return result
+
+        return await find(search, one_read, lambda: _left() > 0)
+
     async def _look_on(reads: Sequence[SourceRead], step: int) -> list[SourceRead]:
         """Look for what these reads missed once on each other connector, all at the same time and as far as the bounds of the
         question and the stage's time go; the looks that brought a text."""
@@ -1860,6 +1891,8 @@ async def run_tool_research(
         map_section = guide.map_section(observations) if guide is not None else ""
         # The two lists' names are the fallback: only where nothing of a site map fits.
         site_section = guide.names_section(observations) if guide is not None and not map_section else ""
+        if guide is not None and any(tool in DATASET_TOOLS for tool in listed):
+            map_section = "\n\n".join(filter(None, (map_section, guide.kinds_section(several=FOLLOW_TOOL in listed))))
         corrections = "\n\n".join(filter(None, (
             *((guide.read_section(observations), guide.corrections_section(observations, listed))
               if guide is not None else ()),
@@ -2029,6 +2062,8 @@ async def run_tool_research(
             brought_back = False
             ahead: dict[str, int] = {}
             with_members = False
+            search_for: Search | None = None
+            known: Found | None = None
             for asked_for in named:
                 no_library = ""
                 if asked_for.tool in site.tools:
@@ -2044,7 +2079,16 @@ async def run_tool_research(
                         asked_for, system = replace(asked_for, args=there[0]), there[1]
                     no_system = there is None
                     no_library = "system" if no_system and systems.systems else ""
-                if guide is not None and not no_system:
+                looking = guide.look(asked_for, observations, system) if guide is not None and not no_system else None
+                if isinstance(looking, Look) and len(named) > 1:
+                    looking = "kinds_alone"
+                if isinstance(looking, str):
+                    no_library = looking
+                elif looking is not None:
+                    search_for, with_members = _search(looking, system, look_on), False
+                    known = search_for.known()
+                    asked_for = replace(asked_for, args={"dataset": looking.first})
+                elif guide is not None and not no_system:
                     asked_for, no_library = guide.placed(
                         asked_for, {*asked, *(one.read for one in admitted)}, observations,
                         written, [*written, *holding], dataset_named, system)
@@ -2086,6 +2130,8 @@ async def run_tool_research(
                         )
                     elif unfit := gitlab_search_refused(checked, settings):
                         refusal = unfit
+                    elif search_for is not None:
+                        refusal = "repeated_action" if known is not None else None
                     elif checked in asked and not (with_members and any(
                         obs.target == checked.key and obs.has_content for obs in observations)) or any(
                         checked == one.read for one in admitted
@@ -2105,6 +2151,8 @@ async def run_tool_research(
                                 NamingTexts([*said, *searched], [obs.own_text for obs in observations],
                                             guide.map_section(observations) if guide is not None else ""), given) if tool == SITE_TOOL else ()))
                 if refusal is not None:
+                    if known is not None and search_for is not None and guide is not None:
+                        guide.note_look(search_for)  # what is known answers it, without a call
                     turned_down.append(refusal)
                     asked_for = as_search(asked_for, splunk_offers)
                     # A site template named by its short line: its full line is the next prompt's.
@@ -2142,7 +2190,23 @@ async def run_tool_research(
                     continue
                 return _finish(turned_down[0], True)
             in_a_row = False
-            looked_for += [one.read for one in admitted if one.look_on]
+            looked_for += [one.read for one in admitted if one.look_on and search_for is None]
+
+            if search_for is not None and guide is not None:
+                # Counted as one z/OS call, as a member read with the members it uses is, and as one for each refused name.
+                notes.started("read")
+                refused_before = refused_names(search_for.made)
+                there_or_not = await _find(search_for, admitted[0], step)
+                notes.ended()
+                last_called = (FOLLOW_TOOL,)
+                cost = max(1, refused_names(search_for.made) - refused_before)
+                calls["zos"] += cost
+                members_read += max(0, len(there_or_not.sent) - cost)
+                guide.note_look(search_for)
+                step_span.set_attributes({
+                    "rag.tool_step_source": "zos", "rag.tool_step_outcome": "complete" if there_or_not.read else "not_found",
+                    "rag.tool_step_members": len(there_or_not.sent)})
+                continue
 
             if with_members:
                 # Counted as one z/OS call; its own bound and the question's hold the reads of members.

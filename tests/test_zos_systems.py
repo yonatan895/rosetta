@@ -374,7 +374,11 @@ _BY_DEFAULT = "z/OS was read on SYSA: the site's default, because the question n
     # What a text read on one system names is that system's, and is looked for there alone.
     ([{"dataset": _JOB}, {"dataset": "PAY.NIGHT.PARM"}], [f"SYST:{_JOB}"], [f"SYSA:{_JOB}", f"SYST:{_JOB}", "SYST:PAY.NIGHT.PARM"],
      f"{_BY_DEFAULT} It was also read on SYST."),
-], ids=["elsewhere", "first-named", "nowhere", "on-the-first", "right-one-named", "kind", "kind-not-yet", "members", "empty-list", "named-by-a-text"])
+    # Several kinds: those of each system, one system after the other.
+    ([{"dataset": "JCLLIB|LINKLIB(PAY1)"}], ["SYST:BATCH.TEST.JCLLIB(PAY1*)", "SYST:BATCH.TEST.JCLLIB(PAY1)"],
+     ["SYSA:BATCH.PROD.JCLLIB(PAY1*)", "SYSA:OPS.RESA01.LINKLIB(PAY1*)", "SYST:BATCH.TEST.JCLLIB(PAY1*)", "SYST:BATCH.TEST.JCLLIB(PAY1)",
+      "SYST:OPS.REST01.LINKLIB(PAY1*)"], f"{_BY_DEFAULT} It was also read on SYST."),
+], ids=["elsewhere", "first-named", "nowhere", "on-the-first", "right-one-named", "kind", "kind-not-yet", "members", "empty-list", "named-by-a-text", "kinds"])
 def test_what_a_system_that_nobody_named_does_not_have_is_looked_for_on_the_others(asks, there, sent, closing):
     text = "//NIGHT1 JOB 1\n//PARM DD DSN=PAY.NIGHT.PARM,DISP=SHR"
     made, ledger, prompts = _research(f"What is in {_JOB}, jcllib PAY1 and parmlib PROG07?", *asks, there=dict.fromkeys(there, text),
@@ -579,6 +583,10 @@ def test_a_kind_of_library_is_the_one_of_the_system_the_read_goes_to():
                            {"dataset": "SYS1.PARMLIB(IEASYS00)", "system": "SYST"}, {"dataset": "SYS1.PARMLIB(IEASYS00)", "system": "SYSA"},
                            there={"SYST:OPS.SYST.PARMLIB(IEASYS00)": "A", "SYSA:OPS.SYSA.PARMLIB(IEASYS00)": "B"})
     assert sent == ["SYST:OPS.SYST.PARMLIB(IEASYS00)", "SYSA:OPS.SYSA.PARMLIB(IEASYS00)"]
+    # A member that one system holds is not looked for on the next one when the same is asked again.
+    held = ["SYSA:BATCH.PROD.JCLLIB(PAY1)", "SYST:BATCH.TEST.JCLLIB(PAY1)"]
+    assert _research("What does PAY1 do?", *[{"dataset": "JCLLIB|LINKLIB(PAY1)"}] * 2, there=dict.fromkeys(
+        [*held, *(name.replace(")", "*)") for name in held)], "//PAY1 JOB"))[0] == [held[0].replace(")", "*)"), held[0], "SYSA:OPS.RESA01.LINKLIB(PAY1*)"]
 
 
 def test_a_member_is_followed_on_its_own_system_and_the_answer_says_why_that_one():

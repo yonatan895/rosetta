@@ -1,0 +1,66 @@
+{"id":"c01","question":"Show me CHKSTC from the exec library for automation on SYSB","want":["TOOLS.SYSB.AUTO.REXX(CHKSTC)"],"kinds":["automation exec"],"member":"CHKSTC"}
+{"id":"c02","question":"read the exec CHKSTC of autopilot on SYSB","want":["TOOLS.SYSB.AUTO.REXX(CHKSTC)"],"kinds":["automation exec"],"member":"CHKSTC"}
+{"id":"c03","question":"open the autopilot REXX CHKSTC on PRODB","want":["TOOLS.SYSB.AUTO.REXX(CHKSTC)"],"kinds":["automation exec"],"member":"CHKSTC"}
+{"id":"c04","question":"CHKSTC is one of the automation execs, show it on SYST","want":["TOOLS.SYST.AUTO.REXX(CHKSTC)"],"kinds":["automation exec"],"member":"CHKSTC"}
+{"id":"c05","question":"Which rule in automation handles IEF450I on SYSB? It is member ABNDRULE","want":["TOOLS.SYSB.AUTO.RULES(ABNDRULE)"],"kinds":["automation rules"],"member":"ABNDRULE"}
+{"id":"c06","question":"Show the rules of the tape manager, member RETAIN, on SYSA","want":["TOOLS.SYSA.TAPEMGR.RULES(RETAIN)"],"kinds":["tape manager rules"],"member":"RETAIN"}
+{"id":"c07","question":"what are the options in TAPEOPTS for tape on SYSD","want":["TOOLS.SYSD.TAPEMGR.PARM(TAPEOPTS)"],"kinds":["tape manager parameters"],"member":"TAPEOPTS"}
+{"id":"c08","question":"Look at the settings of the performance monitor, WATCH00, on TESTT","want":["TOOLS.SYST.WATCH.PARM(WATCH00)"],"kinds":["monitor parameters"],"member":"WATCH00"}
+{"id":"c09","question":"print panel WMAIN of the monitor on SYSA","want":["TOOLS.SYSA.WATCH.PANELS(WMAIN)"],"kinds":["monitor panels"],"member":"WMAIN"}
+{"id":"c10","question":"holiday calendar HOL2027 of the job scheduler on SYSB please","want":["TOOLS.SYSB.SCHED.CAL(HOL2027)"],"kinds":["scheduler calendars"],"member":"HOL2027"}
+{"id":"c11","question":"show the scheduler's REXX named JOBSTAT on SYSB","want":["JOBS.SYSB.REXX(JOBSTAT)"],"kinds":["scheduler exec"],"member":"JOBSTAT"}
+{"id":"c12","question":"network execs: what does VTAMCHK do on SYSA?","want":["TOOLS.SYSA.NET.REXX(VTAMCHK)"],"kinds":["network exec"],"member":"VTAMCHK"}
+{"id":"c13","question":"the start options of network in NETOPT1 on SYST","want":["TOOLS.SYST.NET.PARM(NETOPT1)"],"kinds":["network parameters"],"member":"NETOPT1"}
+{"id":"c14","question":"show me the FTPD procedure on SYSB","want":["OPS.SYSB.PROCLIB(FTPD)"],"kinds":["proclib"],"member":"FTPD"}
+{"id":"c15","question":"read the started task FTPD on SYSB","want":["OPS.SYSB.PROCLIB(FTPD)"],"kinds":["proclib"],"member":"FTPD"}
+{"id":"c16","question":"Which region does the proc TCPIP have on SYST?","want":["OPS.SYST.PROCLIB(TCPIP)"],"kinds":["proclib"],"member":"TCPIP"}
+{"id":"c17","question":"read COMMND00 on SYSB","want":["OPS.SYSB.PARMLIB(COMMND00)"],"kinds":["parmlib"],"member":"COMMND00"}
+{"id":"c18","question":"Show the system parameters in member GRSRNL01 on SYSD","want":["OPS.SYSD.PARMLIB(GRSRNL01)"],"kinds":["parmlib"],"member":"GRSRNL01"}
+{"id":"c19","question":"Which steps does the production job PAYROLL1 have?","want":["BATCH.PROD.JCL(PAYROLL1)"],"kinds":["jcllib"],"member":"PAYROLL1"}
+{"id":"c20","question":"job PAYROLL1 on the test system SYST, show its JCL","want":["BATCH.TEST.JCL(PAYROLL1)"],"kinds":["jcllib"],"member":"PAYROLL1"}
+{"id":"c21","question":"control cards REORGPAY on SYSA","want":["BATCH.PROD.CNTL(REORGPAY)"],"kinds":["control cards"],"member":"REORGPAY"}
+{"id":"c22","question":"the COBOL program PAYCALC on SYSD, where is the tax computed?","want":["APPL.DEV.COBOL(PAYCALC)"],"kinds":["cobol source"],"member":"PAYCALC"}
+{"id":"c23","question":"fields of copybook PAYREC on SYSB","want":["APPL.PROD.COPY(PAYREC)"],"kinds":["copybooks"],"member":"PAYREC"}
+{"id":"c24","question":"Show the macro GETTOKEN of the system programmers on SYSA","want":["OPS.SYSA.ASM(GETTOKEN)"],"kinds":["assembler source"],"member":"GETTOKEN"}
+{"id":"c25","question":"definition of the table in member TPAYROLL on SYST, the SQL","want":["APPL.TEST.SQL(TPAYROLL)"],"kinds":["sql"],"member":"TPAYROLL"}
+{"id":"c26","question":"which fields does the sort card SRTPAY use on SYSB","want":["BATCH.PROD.SORTCARD(SRTPAY)"],"kinds":["sort cards"],"member":"SRTPAY"}
+{"id":"c27","question":"the skeleton JOBCARD on SYSA","want":["OPS.SYSA.SKELS(JOBCARD)"],"kinds":["skeletons"],"member":"JOBCARD"}
+{"id":"c28","question":"text of the ISPF messages in OPSM01 on SYSB","want":["OPS.SYSB.MSGS(OPSM01)"],"kinds":["messages"],"member":"OPSM01"}
+{"id":"c29","question":"תראה לי את CHKSTC מספריית ה-exec של האוטומציה ב-SYSB","want":["TOOLS.SYSB.AUTO.REXX(CHKSTC)"],"kinds":["automation exec"],"member":"CHKSTC"}
+{"id":"c30","question":"מה החוק ABNDRULE עושה ב-automation ב-SYST?","want":["TOOLS.SYST.AUTO.RULES(ABNDRULE)"],"kinds":["automation rules"],"member":"ABNDRULE"}
+{"id":"c31","question":"הצג את הפרוצדורה FTPD במערכת SYSB","want":["OPS.SYSB.PROCLIB(FTPD)"],"kinds":["proclib"],"member":"FTPD"}
+{"id":"c32","question":"מה הפרמטרים של המוניטור בחבר WATCH00 ב-SYSA?","want":["TOOLS.SYSA.WATCH.PARM(WATCH00)"],"kinds":["monitor parameters"],"member":"WATCH00"}
+{"id":"c33","question":"איזה שדות יש ב-copybook בשם PAYREC ב-SYSD","want":["APPL.DEV.COPY(PAYREC)"],"kinds":["copybooks"],"member":"PAYREC"}
+{"id":"c34","question":"לוח השנה HOL2027 של מתזמן העבודות ב-PRODB","want":["TOOLS.SYSB.SCHED.CAL(HOL2027)"],"kinds":["scheduler calendars"],"member":"HOL2027"}
+{"id":"c35","question":"what does CHKSTC do on SYSB?","want":["TOOLS.SYSB.AUTO.REXX(CHKSTC)"],"kinds":["proclib","automation exec","jcllib"],"member":"CHKSTC"}
+{"id":"c36","question":"Explain member NIGHTRUN on SYSA","want":["BATCH.PROD.JCL(NIGHTRUN)"],"kinds":["proclib","automation exec","jcllib"],"member":"NIGHTRUN"}
+{"id":"c37","question":"show me TCPIP on SYST","want":["OPS.SYST.PROCLIB(TCPIP)"],"kinds":["proclib","automation exec","jcllib"],"member":"TCPIP"}
+{"id":"c38","question":"Open VTAMCHK on PRODA","want":["TOOLS.SYSA.NET.REXX(VTAMCHK)"],"kinds":["network exec","automation exec","proclib"],"member":"VTAMCHK"}
+{"id":"c39","question":"who wrote PAYCALC? SYSB","want":["APPL.PROD.COBOL(PAYCALC)"],"kinds":["cobol source","jcllib","copybooks"],"member":"PAYCALC"}
+{"id":"c40","question":"What is in PAYREC on SYSD","want":["APPL.DEV.COPY(PAYREC)"],"kinds":["cobol source","copybooks","sql"],"member":"PAYREC"}
+{"id":"c41","question":"check REORGPAY on SYSA for a typo","want":["BATCH.PROD.CNTL(REORGPAY)"],"kinds":["jcllib","control cards"],"member":"REORGPAY"}
+{"id":"c42","question":"is there anything odd in SMFSTC on SYSB","want":["OPS.SHARED.PROCLIB(SMFSTC)"],"kinds":["proclib","parmlib"],"member":"SMFSTC"}
+{"id":"c43","question":"Does JOBSTAT on SYSB call another program?","want":["JOBS.SYSB.REXX(JOBSTAT)"],"kinds":["scheduler exec","automation exec"],"member":"JOBSTAT"}
+{"id":"c44","question":"RETAIN on SYSA: how long are tapes kept?","want":["TOOLS.SYSA.TAPEMGR.RULES(RETAIN)"],"kinds":["tape manager rules","tape manager parameters"],"member":"RETAIN"}
+{"id":"c45","question":"What does HOL2027 say about 1 May on SYSB?","want":["TOOLS.SYSB.SCHED.CAL(HOL2027)"],"kinds":["scheduler calendars","scheduler parameters"],"member":"HOL2027"}
+{"id":"c46","question":"GETTOKEN on SYSA, which registers does it change","want":["OPS.SYSA.ASM(GETTOKEN)"],"kinds":["assembler source"],"member":"GETTOKEN"}
+{"id":"c47","question":"Show WATCH00","want":["TOOLS.SYSA.WATCH.PARM(WATCH00)"],"kinds":["monitor parameters","parmlib"],"member":"WATCH00"}
+{"id":"c48","question":"show BACKUP on SYSB","want":["OPS.SYSB.PROCLIB(BACKUP)"],"kinds":["proclib","jcllib","automation exec"],"member":"BACKUP","there":["OPS.SYSB.PROCLIB(BACKUP)","BATCH.PROD.JCL(BACKUP)"]}
+{"id":"c49","question":"WMAIN on SYSD looks wrong, show it","want":["TOOLS.SYSD.WATCH.PANELS(WMAIN)"],"kinds":["monitor panels","skeletons"],"member":"WMAIN"}
+{"id":"c50","question":"What does GRSRNL01 exclude on SYST?","want":["OPS.SYST.PARMLIB(GRSRNL01)"],"kinds":["parmlib","network parameters"],"member":"GRSRNL01"}
+{"id":"c51","question":"Summarize NETOPT1 on SYST","want":["TOOLS.SYST.NET.PARM(NETOPT1)"],"kinds":["network parameters","parmlib"],"member":"NETOPT1"}
+{"id":"c52","question":"SRTPAY on SYSB, explain it","want":["BATCH.PROD.SORTCARD(SRTPAY)"],"kinds":["control cards","sort cards"],"member":"SRTPAY"}
+{"id":"c53","question":"Why does ABNDRULE page the operator on SYSB?","want":["TOOLS.SYSB.AUTO.RULES(ABNDRULE)"],"kinds":["automation rules","automation exec"],"member":"ABNDRULE"}
+{"id":"c54","question":"מה CHKSTC עושה ב-SYSB?","want":["TOOLS.SYSB.AUTO.REXX(CHKSTC)"],"kinds":["proclib","automation exec","jcllib"],"member":"CHKSTC"}
+{"id":"c55","question":"תסביר את NIGHTRUN ב-SYST","want":["BATCH.TEST.JCL(NIGHTRUN)"],"kinds":["jcllib","proclib"],"member":"NIGHTRUN"}
+{"id":"c56","question":"מה יש ב-PAYCALC במערכת SYSA","want":["APPL.PROD.COBOL(PAYCALC)"],"kinds":["cobol source","jcllib"],"member":"PAYCALC"}
+{"id":"c57","question":"What is a PROCLIB concatenation?","want":[],"kinds":[],"member":""}
+{"id":"c58","question":"What does message IEF450I mean?","want":[],"kinds":[],"member":""}
+{"id":"c59","question":"Explain the difference between a REXX exec and a CLIST","want":[],"kinds":[],"member":""}
+{"id":"c60","question":"According to the manual, what does the REGION parameter of EXEC do?","want":[],"kinds":[],"member":""}
+{"id":"c61","question":"How are ISPF skeletons processed by FTINCL?","want":[],"kinds":[],"member":""}
+{"id":"c62","question":"Which parmlib member sets the link list, in general?","want":[],"kinds":[],"member":""}
+{"id":"c63","question":"מה ההבדל בין PROC ל-EXEC ב-JCL?","want":[],"kinds":[],"member":""}
+{"id":"c64","question":"Read PAY.MASTER.JCLLIB(PAYROLL1)","want":["PAY.MASTER.JCLLIB(PAYROLL1)"],"kinds":["jcllib"],"member":"PAYROLL1"}
+{"id":"c65","question":"show VEND.TOOLS.PROCLIB(FTPD) on SYSB","want":["VEND.TOOLS.PROCLIB(FTPD)"],"kinds":["proclib"],"member":"FTPD"}
+{"id":"c66","question":"what is in SYS1.PARMLIB(COMMND00) on SYSB","want":["SYS1.PARMLIB(COMMND00)"],"kinds":["parmlib"],"member":"COMMND00"}

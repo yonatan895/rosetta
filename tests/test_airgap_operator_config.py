@@ -1672,7 +1672,7 @@ def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(
 
 @pytest.mark.parametrize(("name", "text", "says"), [
     ("site-map.yaml", None, ""),
-    ("site-map-new.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.&NONE..LIB, A.B]}}\n",
+    ("site-map-new.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.&NONE..LIB, A.B]}}\nnaming: [{libraries: ['A.<kind>'], kinds: {exec: }}]\n",
      "WARN: SITE_MAP_FILE: roles.parmlib.libraries entry 1 on SYSA"),
     ("site-map.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.PRIVATE.*]}}\n",
      "FAIL: SITE_MAP_FILE: roles.parmlib.libraries entry 1 must be"),

@@ -49,10 +49,11 @@ class _Planner:
                           finish_reason="stop")
 
 
-def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "member_list"), manual=MANUAL, before=()):
+def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "member_list"), manual=MANUAL, before=(), lists=False, codes=None):
     """(names sent to the bridge, the ledger, the planning prompts); `there` maps the names that
     exist to their text, and every other one is refused as the security product does. `before` are
-    the user's earlier messages, which the turn does not search."""
+    the user's earlier messages, which the turn does not search. With `lists` every library gives its members.
+    `codes`: how the call for a name ends, "cut" for a list that leaves its members out."""
     sent, planner = [], _Planner(*asks)
     there = dict(there)
 
@@ -60,6 +61,13 @@ def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "memb
         sent.append(asked.key)
         kind = {"member_list": live_state.ZosListing, "dataset_lines": live_state.ZosLines}.get(asked.tool, live_state.ZosObservation)
         target = asked.shown
+        if (code := (codes or {}).get(target)) and code != "cut":
+            return kind(target=target, outcome={"not_readable": "not_found", "denied": "denied"}.get(code, "unavailable"), code=code)
+        if code:
+            return kind(target=target, outcome="truncated", code="row_cap", body="MEMBERS\nOTHER", members=1, named=frozenset({"OTHER"}))
+        if lists and asked.tool == "member_list":
+            rows = [name.partition("(")[2][:-1] for name in there if name.startswith(target[:-2])]
+            return kind(target=target, outcome="complete", body="\n".join(["MEMBERS", *rows]), members=len(rows), named=frozenset(rows), named_all=True)
         found = target in there
         return kind(target=target, outcome="complete" if found else "not_found",
                     code=None if found else "not_readable", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
@@ -101,6 +109,32 @@ def test_the_site_sets_how_many_systems_and_kinds_the_planner_is_shown(monkeypat
     assert shown() == [True, True, False, False]
 
 
+NAMING = {**{key: EXAMPLE[key] for key in ("systems", "default_system")}, "naming": [{
+    "libraries": ["TOOLS.&SYSNAME..<product>.<kind>", {"name": "TOOLS.SHARED.<product>.<kind>", "systems": ["SYSB"]}],
+    "products": {"autopilot": {"qualifier": "AUTO", "other_names": ["automation"]}, "WATCH": {"kinds": ["rules"]}},
+    "kinds": {"exec": {"qualifier": "PROD.REXX", "other_names": ["clist"], "purpose": "REXX programs"}, "rules": ""}}]}
+
+
+def test_a_pattern_makes_the_library_of_each_product_and_kind_and_a_written_one_wins():
+    roles = {"Exec autopilot": {"libraries": ["OPS.ODD.REXX"]}, "load": {"libraries": ["A.LOAD"], "sources": ["WATCH rules"]}}
+    made = site_map.load(NAMING)
+    for site, written in ((made, False), (site_map.load({**NAMING, "roles": roles}), True)):
+        names = {role.name: site.libraries(role, site.systems[1]) for role in site.roles}
+        rules = {f"{name} rules": (f"TOOLS.SYSB.{q}.RULES", f"TOOLS.SHARED.{q}.RULES") for name, q in (("autopilot", "AUTO"), ("WATCH", "WATCH"))}
+        assert names == rules | ({"Exec autopilot": ("OPS.ODD.REXX",), "load": ("A.LOAD",)} if written else
+                                 {"autopilot exec": ("TOOLS.SYSB.AUTO.PROD.REXX", "TOOLS.SHARED.AUTO.PROD.REXX")})
+        # By each name of both, in any order; what the written one leaves out is the pattern's.
+        role = next(role for role in site.roles if role.called("CLIST automation"))
+        assert role.purpose == "REXX programs" and role.fits(["the clist for our automation"]) and not role.fits(["an exec"])
+        assert site.libraries(role, site.systems[0]) == (("OPS.ODD.REXX",) if written else ("TOOLS.SYSA.AUTO.PROD.REXX",))
+    block = re.search(r"^# naming:\n(?:#  .*\n)+", (REPO / "docs/site-map.example.yaml").read_text(encoding="utf-8"), re.MULTILINE)
+    shown = site_map.load({**EXAMPLE, **site_map.read_yaml(re.sub("(?m)^# ", "", block[0]))})  # as the example file tells the operator
+    assert [role.name for role in shown.roles[4:]] == ["autopilot exec", "autopilot rules", "monitor exec"]
+    bare = {**NAMING, "systems": {**NAMING["systems"], "SYST": {}}}
+    assert next(iter(site_map.load(bare).problems())) == (
+        "naming, kind autopilot exec, entry 1 on SYST: it holds a symbol this system does not define")
+
+
 def test_a_symbol_ends_at_its_period_and_is_replaced_once():
     symbols = {"SYSNAME": "SYSA", "A": "&SYSNAME."}
     assert site_map.resolve("X.&SYSNAME..Y", symbols) == "X.SYSA.Y"
@@ -134,6 +168,12 @@ def _changed(path, value):
     (("roles", "parmlib", "manual_names"), ["VEND.&X..PARMLIB"], "without a symbol"),
     (("default_system",), ["SYSA"], "does not have"),
     (("library",), "X.Y", "takes only"),
+    (("naming",), [{"libraries": ["OPS.A.<product>"], "kinds": {"exec": ""}}], "must hold <kind>"),
+    (("naming",), [{"libraries": ["OPS.<kind>.<sytem>"], "kinds": {"exec": ""}}], "takes only <kind> between"),
+    (("naming",), [{"libraries": ["OPS.<kind>"], "kinds": {"exec files": ""}}], "qualifier must be"),
+    (("naming",), [{"libraries": ["OPS.<product>.<kind>"], "products": {"P": {"kinds": ["rexx"]}}, "kinds": {"exec": ""}}], "does not have"),
+    (("naming",), [{"libraries": ["OPS.<kind>"], "kinds": {"exec": {"other_names": ["proclib"]}}}], "another role has"),
+    (("naming",), [{"libraries": ["OPS.<kind>"], "kinds": {f"K{n}": "" for n in range(37)}}], "more than 40 kinds"),
 ])
 def test_a_file_that_is_not_a_map_is_refused_without_its_values(path, value, says):
     data = _changed(path, value)
@@ -369,6 +409,88 @@ def test_what_fits_beyond_the_shown_systems_and_kinds_is_counted_and_said():
             assert ("More kinds of library that fit, not shown: 2." in text) is not shown_all
 
 
+_BACKUP = {"OPS.SHARED.PROCLIB(BACKUP)": "//BACKUP PROC", "BATCH.PROD.JCLLIB(BACKUP)": "//BACKUP JOB"}
+
+
+def test_a_member_without_a_kind_is_looked_for_in_several_as_one_call_and_never_mixed():
+    sent, ledger, prompts = _run(
+        "What does BACKUP do on SYSB?", "PARMLIB|PROCLIB|JCLLIB(BACKUP)", "JCLLIB(BACKUP)", there=_BACKUP, lists=True,
+        settings=_settings(tool_research_max_zos_calls=2))
+    assert sent == [*(f"{one}(BACKUP*)" for one in ("OPS.SYSB.PARMLIB", "OPS.PROD.PARMLIB", "SYS1.PARMLIB", "OPS.SYSB.PROCLIB", "OPS.SHARED.PROCLIB")),
+                    "OPS.SHARED.PROCLIB(BACKUP)", "BATCH.PROD.JCLLIB(BACKUP*)", "BATCH.PROD.JCLLIB(BACKUP)"]
+    says = ("BACKUP was looked for in these kinds of library: parmlib, proclib, jcllib. OPS.SHARED.PROCLIB(BACKUP) is the first that holds "
+            "it, and the one that was read. A member of that name is also there, and was not read: BATCH.PROD.JCLLIB(BACKUP).")
+    assert says in prompts[1] and f"{says} What was read holds for that one member alone" in prompts[1]
+    # Read after the look, it is no longer one that was not read.
+    assert says.replace("is also there, and was not read", "was also read") in ledger.text()
+    assert "Next in the site's order" not in prompts[1] and ledger.first_read == "hit" and not ledger.site.failed
+    assert "Kind of library that was chosen for this question: jcllib (production jobs)." in ledger.text()
+
+
+_FIRST = "OPS.SYSB.PROCLIB(BACKUP)"
+_NOT_LISTED = [f"{library}(BACKUP{end})" for library in ("OPS.SYSB.PROCLIB", "OPS.SHARED.PROCLIB") for end in ("", "*")]
+_ALL = {name: "//BACKUP PROC" for name in (_FIRST, *_BACKUP, "OPS.SYSA.PROCLIB(BACKUP)")}
+
+
+@pytest.mark.parametrize("on", [" on SYSB", ""])
+@pytest.mark.parametrize("asks", [["PROCLIB|JCLLIB"] * 3, ["PARMLIB|PROCLIB", "PROCLIB|JCLLIB"], ["PROCLIB|LINKLIB", "JCLLIB|PROCLIB"], ["PROCLIB|JCLLIB", "PROCLIB"]])
+def test_a_request_that_repeats_or_overlaps_a_look_gives_what_that_look_found(asks, on):
+    """Kills: the copy that the first library hides, or the member of another system, read in its place."""
+    sent, ledger, _ = _run(f"What does BACKUP do{on}?", *[f"{one}(BACKUP)" for one in asks], there=_ALL, lists=True)
+    held = _FIRST if on else "OPS.SYSA.PROCLIB(BACKUP)"
+    assert [name for name in sent if "*" not in name] == [held] and len(sent) == len(set(sent))
+    assert set(re.findall(r"(\S+) is the first that holds it", ledger.text())) <= {held} and f"{held} " in ledger.text()
+
+
+@pytest.mark.parametrize(("codes", "lists", "reads", "says"), [
+    *(({_FIRST: code}, True, [_FIRST], f"{_FIRST} holds it, and its text could not be read.") for code in ("timeout", "upstream_error", "not_readable")),
+    ({"OPS.SYSB.PROCLIB(BACKUP*)": "not_readable"}, True, ["OPS.SHARED.PROCLIB(BACKUP)"], "OPS.SHARED.PROCLIB(BACKUP) was read. These come before it"),
+    ({_FIRST: "timeout"}, False, [_FIRST, "OPS.SHARED.PROCLIB(BACKUP)"], "OPS.SHARED.PROCLIB(BACKUP) was read. These come before it"),
+    ({"OPS.SYSB.PROCLIB(BACKUP*)": "cut", _FIRST: "not_readable"}, True, [_FIRST, "OPS.SHARED.PROCLIB(BACKUP)"], "OPS.SHARED.PROCLIB(BACKUP) was read. These come before it"),
+    # A name that is not on the site's list is never sent to z/OS, so it uses up nothing.
+    (dict.fromkeys(_NOT_LISTED, "denied"), True, ["OPS.SYSB.PROCLIB(BACKUP)", "OPS.SHARED.PROCLIB(BACKUP)", "BATCH.PROD.JCLLIB(BACKUP)"],
+     "BATCH.PROD.JCLLIB(BACKUP) was read. These come before it"),
+], ids=["timeout", "error", "refused", "no-list", "lists-off", "cut-list", "not-listed"])
+def test_first_is_said_only_where_every_library_before_it_was_seen(codes, lists, reads, says):
+    sent, ledger, prompts = _run("What does BACKUP do on SYSB?", *["PROCLIB|JCLLIB(BACKUP)"] * 2, there=_ALL, lists=lists, codes=codes,
+                                 catalogue=("dataset_read", *["member_list"] * lists))
+    assert [name for name in sent if "*" not in name] == reads
+    assert says in prompts[1] and says in ledger.text() and ("is the first" in ledger.text()) is ("is the first" in says)
+    assert ("the member meant may be there: OPS.SYSB.PROCLIB(BACKUP)" in ledger.text()) is ("These come" in says)
+
+
+@pytest.mark.parametrize("calls", [1, 2, 3])
+@pytest.mark.parametrize("asks", [["PARMLIB|PROCLIB|JCLLIB"] * 4, ["PARMLIB|LINKLIB", "PROCLIB|JCLLIB", "PARMLIB", "PROCLIB"], ["PARMLIB", "PARMLIB|PROCLIB", "PROCLIB", "JCLLIB"]])
+def test_a_question_without_a_kind_has_no_more_names_refused_than_it_has_calls(asks, calls):
+    """As with one kind after the other: more would keep the person's next own name back (mcp/refused_names.py)."""
+    for query in ("What does BACKUP do on SYSB?", "What does BACKUP do?"):
+        for catalogue in (("dataset_read",), ("dataset_read", "member_list")):
+            sent, ledger, _ = _run(query, *[f"{one}(BACKUP)" for one in asks], catalogue=catalogue, settings=_settings(tool_research_max_zos_calls=calls))
+            assert len(sent) == min(calls, 2 if "|" in asks[-1] else 3) and ledger.site.failed
+            assert "|" not in asks[0] or "Not looked at, because names were refused before: " in ledger.text()
+
+
+@pytest.mark.parametrize(("query", "asked", "sent", "says"), [
+    ("Show me the jobs or procedures of SYSB", "JCLLIB|PROCLIB", [], "Which kind of library do you mean? Name one of: jcllib, proclib."),
+    ("Show me the members of the jobs or procedures", {"library": "JCLLIB|PROCLIB"}, [], "Which kind of library do you mean?"),
+    ("show BACKUP on SYSB", "EXECLIB(BACKUP)", [], "That is no kind of library of this site."),
+    ("show BACKUP on SYSQ", "JCLLIB|PROCLIB(BACKUP)", [], "Which z/OS system do you mean?"),
+    ("show BATCH.PROD.JCLLIB(BACKUP)", "PROCLIB|JCLLIB(BACKUP)", ["BATCH.PROD.JCLLIB(BACKUP*)", "BATCH.PROD.JCLLIB(BACKUP)"], ""),
+], ids=["no-member", "a-list", "no-kind", "no-system", "a-full-name"])
+def test_what_no_read_can_decide_is_asked_and_a_full_name_is_read_alone(query, asked, sent, says):
+    made, ledger, prompts = _run(query, asked, there=_BACKUP, lists=True)
+    assert made == sent and ((ledger.opening or "").startswith(says) or says in prompts[1])
+
+
+def test_the_planner_is_shown_every_kind_without_a_librarys_name_and_within_a_bound():
+    kinds = {f"kind{n}": {"purpose": "p" * 150, "other_names": [f"other {n} {'n' * 20}"], "libraries": [f"OPS.K{n}"]} for n in range(40)}
+    for data, purposes, others in (({**EXAMPLE, "roles": dict([*kinds.items()][:25])}, True, True), ({**EXAMPLE, "roles": kinds}, False, True)):
+        (prompt,) = _run("Show me BACKUP", None, settings=_settings(data))[2]
+        shown = prompt.partition("\n\nTools:")[0]
+        assert all(f"- {kind}" in shown for kind in data["roles"]) and "OPS.K" not in shown and len(shown) < 7500
+        assert ("p" * 150 in shown, "other 24" in shown) == (purposes, others)
+
+
 def test_a_member_list_of_a_kind_lists_the_sites_library():
     sent, _, _ = _run("which PROG members has parmlib on SYST", {"library": "PARMLIB", "prefix": "PROG"},
                       there={"OPS.SYST.PARMLIB(PROG*)": "PROG00"})
@@ -437,13 +559,15 @@ def test_the_answer_is_given_the_sites_names_as_a_convention():
     assert ledger.site.paragraph() == "" and "OPS." not in (ledger.text() or "")
 
 
-def test_a_question_the_map_does_not_fit_and_a_user_without_z_os_see_nothing_of_it():
+def test_a_question_the_map_does_not_fit_shows_the_planner_its_kinds_alone_and_a_user_without_z_os_nothing():
     plain = _settings(tool_research_site_map="")
     for query, catalogue in (("what does message IEF450I mean", ("dataset_read",)),
                              ("prog00 from parmlib", ("splunk_search",))):
         kept = [_run(query, None, settings=settings, catalogue=catalogue, manual="Text.")
                 for settings in (_settings(), plain)]
-        assert kept[0][2] == kept[1][2] and kept[0][1].site is None
+        query_line, kinds, rest = re.split(r"(Every kind of library .*?\n\n)", kept[0][2][0], flags=re.DOTALL) if "dataset_read" in catalogue else (
+            kept[0][2][0], "", "")
+        assert query_line + rest == kept[1][2][0] and "OPS." not in kinds and kept[0][1].site is None
 
 
 def test_the_map_does_nothing_while_guidance_is_off():
@@ -486,6 +610,15 @@ class _ManualsDefault:
         member = re.search(r"\b(?:PROG|IEASYS|SMFPRM|COMMND|BPXPRM|CLOCK|IEASYM)[0-9]{2}\b", query, re.IGNORECASE)
         ask = {"tool": "dataset_read", "args": {"dataset": f"SYS1.PARMLIB({member[0].upper()})"}} if member else {"done": True}
         return ChatResult(content=json.dumps(ask), finish_reason="stop")
+
+
+def test_a_planner_that_picks_the_right_kind_reaches_the_right_library_for_every_sentence():
+    """66 sentences, a third without a kind, ten in Hebrew, ten that are about no library of the site; two calls each."""
+    data, lines = (REPO / f"evals/site-map-conventions.{end}" for end in ("yaml", "jsonl"))
+    settings = _settings(site_map.read_yaml(data.read_text(encoding="utf-8")), tool_research_max_zos_calls=2)
+    questions = [json.loads(line) for line in lines.read_text(encoding="utf-8").splitlines()]
+    score = asyncio.run(site_map_first_read.score(questions, settings, None))
+    assert (score["right"], score["failed"]) == (66, [])
 
 
 def test_the_measure_tells_a_planner_with_the_map_from_one_without():

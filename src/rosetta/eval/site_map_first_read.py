@@ -8,13 +8,19 @@ Run in the agent pod with the site's own questions, or anywhere with a model end
 exact name that is right as the first read, [] when the right answer is to read nothing; `manual`
 is an excerpt the planner is shown, such as one that names a default library. The planner's own loop
 runs (`run_tool_research`); no z/OS read is made: the first one it asks for is noted and the question
-ends. Printed: counts and the ids that failed, never a question or a name."""
+ends. Printed: counts and the ids that failed, never a question or a name.
+
+A line may also have "kinds", what a good planner would look in, and "there", the names that exist (else those of
+`want`). Every other name is then refused as the security product does, and the name that counts is the first whose
+text comes, within the calls that the settings allow. With `--by-kind` no model is asked: the planner picks these kinds,
+as far as its prompt shows them, so the score says what the code lets a right choice reach."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -22,13 +28,31 @@ from typing import Any, cast
 
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.answer_tools import run_tool_research
-from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.live_state import ZosListing, ZosObservation
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
 from rosetta.site_map import load, read_yaml
+
+
+class ByKind:
+    """The planner of `--by-kind`: it asks for the member by the line's kinds that the prompt's site names show, for several
+    in one request where the prompt offers that, and by the full name of a question that gives one."""
+
+    def __init__(self, question: Mapping[str, Any]) -> None:
+        self._question, self._asked = question, 0
+
+    async def chat(self, messages: list[ChatMessage], **_: Any) -> ChatResult:
+        shown = messages[-1].content.partition("\n\nTools:")[0].partition("\n\n")[2]
+        kinds = [kind for kind in self._question.get("kinds", ()) if re.search(rf"^- {re.escape(kind)}(?: \(|:|$)", shown, re.MULTILINE)]
+        member = self._question.get("member", "")
+        names = [f"{'|'.join(kinds)}({member})"] if "|" in shown and kinds else [f"{kind}({member})" for kind in kinds]
+        names = [name.upper() for name in names] or [name for name in self._question["want"] if name in self._question["question"]]
+        self._asked += 1
+        ask = {"tool": "dataset_read", "args": {"dataset": names[self._asked - 1]}} if self._asked <= len(names) else {"done": True}
+        return ChatResult(content=json.dumps(ask), finish_reason="stop")
 
 
 class _UntilRead:
@@ -53,12 +77,23 @@ def _excerpt(text: str) -> SearchHit:
 
 
 async def first_read(question: Mapping[str, Any], settings: Settings, model: Any) -> tuple[str, str]:
-    """(the first name the loop would read, empty for none; why the loop ended)."""
-    until = _UntilRead(model)
+    """(the first name the loop would read, empty for none; why the loop ended). Without a model the planner is `ByKind`."""
+    until = _UntilRead(model or ByKind(question))
+    there = question.get("there") or question["want"]
+    refused = ""
 
     async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
-        until.first = until.first or asked.shown
+        nonlocal refused
         kind = cast(type[ZosObservation], TOOLS[asked.tool].kind)
+        if "kinds" in question and asked.tool == "member_list":
+            library, _, prefix = asked.key.partition("(")
+            rows = [name.partition("(")[2][:-1] for name in there if name.startswith(f"{library}({prefix.rstrip('*)')}")]
+            return ZosListing(target=asked.key, outcome="complete", code=None, acquired_at="2026-01-01T00:00:00Z",
+                              body="\n".join(["MEMBERS", *rows]), members=len(rows), named=frozenset(rows), named_all=True)
+        if "kinds" in question and asked.shown not in there:
+            refused = refused or asked.shown
+            return kind(target=asked.key, outcome="not_found", code="not_readable", acquired_at="2026-01-01T00:00:00Z", body="")
+        until.first = until.first or asked.shown
         return kind(target=asked.key, outcome="complete", code=None, acquired_at="2026-01-01T00:00:00Z", body="NOTED\n")
 
     async def search(*args: Any, **options: Any) -> Any:
@@ -69,7 +104,7 @@ async def first_read(question: Mapping[str, Any], settings: Settings, model: Any
         hits=[_excerpt(str(question.get("manual") or "The manuals say nothing of this."))], step0=None,
         catalogue=[name for name in settings.tool_research_tool_names() if name in DATASET_TOOLS] or ["dataset_read"],
         read=read, search=search, deps=AnswerCoreDeps(settings=settings, llm=cast(Any, until), retrieve=search))
-    return until.first, ledger.stop_reason
+    return until.first or refused, ledger.stop_reason
 
 
 def right(first: str, want: Iterable[str]) -> bool:
@@ -127,8 +162,8 @@ async def _main(args: argparse.Namespace) -> int:  # pragma: no cover - needs a 
         site_map = json.dumps(data)
     questions = [json.loads(line) for line in sys.stdin if line.strip()]
     settings = arm(settings, guidance=not args.without_guidance, site_map=site_map)
-    result = await score(questions, settings, ModelAdapter(HttpxLLMClient(settings)))
-    print(json.dumps({"guidance": not args.without_guidance, **result}))
+    result = await score(questions, settings, None if args.by_kind else ModelAdapter(HttpxLLMClient(settings)))
+    print(json.dumps({"guidance": not args.without_guidance, **({"by_kind": True} if args.by_kind else {}), **result}))
     return 0
 
 
@@ -137,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - needs a mo
     parser.add_argument("--model", default="")
     parser.add_argument("--map", type=Path)
     parser.add_argument("--without-guidance", action="store_true")
+    parser.add_argument("--by-kind", action="store_true")
     return asyncio.run(_main(parser.parse_args(argv)))
 
 

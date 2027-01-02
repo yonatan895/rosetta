@@ -2259,7 +2259,14 @@ source of names.
    share: read one library that works first.
 5. Ask "show me prog00 from parmlib": the list of reads shows the library.
 
-*What users see.* They may write the kind of library alone. A full name is read as written, but the library that
+<a id="site-map-naming"></a>
+*Libraries that follow a pattern.* Under `naming` write the pattern once, such as `TOOLS.&SYSNAME..<product>.<kind>`, with your
+products and kinds and what people call them. Each pair becomes a kind of library like those under `roles`, where an
+exception of the same name wins. A library that a system does not have is an ordinary miss. It permits nothing either, and
+an earlier release refuses a file with `naming`: take it out before you go back.
+
+*What users see.* They need no full name: "the automation exec CHKSTC on SYSB" can be enough, in any language, and "what does
+CHKSTC do on SYSB" has the model choose where to look. The answer names the library. They may write the kind of library alone. A full name is read as written, but the library that
 a manual names (`SYS1.<KIND>`, or your `manual_names`) is replaced by yours, and the answer says so. The system
 is the one named, else the last one named in the chat, else your `default_system`, else the answer asks; the
 line under the reads states it.
@@ -3505,7 +3512,7 @@ switched off, with 0 ([when](#zos-no-lists)).
 | `deploy.rollout_wait_s` | 0 | 0 to 7200 | The least time in seconds that the deploy waits for each workload to become ready. Kubernetes then also lets a workload stand still for ten times as long before it calls it failed, because the waits follow each other. 0 keeps both as the release has them (waits of 120 to 990 as shipped). | "rollout of ... did not succeed within ...", or the same for a gateway: the release is applied, and the later steps of the deploy did not run. | Two hours for one workload is a fault, not a slow start. A high value only delays the message of a deploy that failed. The highest value is not measured. | Nothing. | nothing: no pod starts again |
 | `generations.wait_s` | 3600 | 600 to 82800 | Seconds that the generations command waits for its Job. | The command stops waiting and reports a failure, although the Job may still be running. | The Job itself ends after 24 hours. While old data is disposed of the agent is stopped, so this is also the longest time without answers. The highest value is not measured. | Nothing. | nothing: the deploy scripts read it |
 | `gitlab.max_read_bytes` | 65536 | 65536 to 1048576 | Bytes of one GitLab file or job log that the agent keeps. | The answer says that only part of the text was read; the rest cannot be asked for. | The GitLab gateway reads at most 1 MiB of a file unless its file says more. Without a large model window a higher value changes nothing. | backend.max_file_bytes and limits.max_result_bytes of the GitLab gateway file; reads.window_share. | rag-agent |
-| `guidance.max_kinds` | 6 | 1 to 40 | Kinds of library of the site map that the model is shown for one question. | The model is not shown the names of the further kinds, so it does not read there by itself. | A site map holds at most 40 kinds. Every kind shown is one more line for the model to weigh. The highest value is not measured. | Nothing. | rag-agent |
+| `guidance.max_kinds` | 6 | 1 to 40 | Kinds of library of the site map whose library names the model is shown for one question. | Of the further kinds the model sees what they are called and not their libraries. It can still ask for them. | A site map holds at most 40 kinds. Every kind shown is one more line for the model to weigh. The highest value is not measured. | Nothing. | rag-agent |
 | `guidance.max_systems` | 3 | 1 to 16 | Systems of the site map that the model is shown when a question names several. | The model is not shown the names of the further systems, so it does not read there by itself. | Each system adds its own list of names, up to guidance.max_kinds lines. More than 16 systems in one question is a question to split. The highest value is not measured. | guidance.max_kinds. | rag-agent |
 | `ingest.index_build_wait_s` | 7200 | 600 to 172800 | Seconds that an ingest waits, after everything is stored, for Qdrant to finish its search indexes. | "the new generation's indexes were not built in time": the ingest fails at its end; running it again continues. | Two days. If Qdrant is stuck, a higher value only hides it. The highest value is not measured. | ingest.job_deadline_s must be longer. | the next ingest Job |
 | `ingest.job_deadline_s` | 86400 | 3600 to 604800 | Seconds after which the cluster stops an ingest Job. | The Job is Failed with DeadlineExceeded; the release keeps answering from the old data. | One week. A stuck Job holds the ingest volume and the endpoint for that long. The highest value is not measured. | INGEST_TIMEOUT: how long the command waits for the Job. | the next ingest Job |

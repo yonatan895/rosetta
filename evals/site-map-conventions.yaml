@@ -1,0 +1,40 @@
+# An invented site for evals/site-map-conventions.jsonl: 25 kinds of library on 4 systems, most of them made by patterns.
+systems:
+  SYSA: {other_names: [PRODA], symbols: {SYSNAME: SYSA, ENV: PROD}}
+  SYSB: {other_names: [PRODB], symbols: {SYSNAME: SYSB, ENV: PROD}}
+  SYST: {other_names: [TESTT], symbols: {SYSNAME: SYST, ENV: TEST}}
+  SYSD: {other_names: [DEVD], symbols: {SYSNAME: SYSD, ENV: DEV}}
+default_system: SYSA
+naming:
+  - libraries: ["TOOLS.&SYSNAME..<product>.<kind>", "TOOLS.SHARED.<product>.<kind>"]
+    products:
+      automation: {qualifier: AUTO, other_names: [autopilot], kinds: [exec, rules, parameters]}
+      scheduler: {qualifier: SCHED, other_names: [job scheduler], kinds: [exec, parameters, calendars]}
+      monitor: {qualifier: WATCH, other_names: [performance monitor], kinds: [exec, parameters, panels]}
+      tape manager: {qualifier: TAPEMGR, other_names: [tape], kinds: [rules, parameters]}
+      network: {qualifier: NET, kinds: [exec, parameters]}
+    kinds:
+      exec: {qualifier: REXX, other_names: [rexx, clist], purpose: REXX programs}
+      rules: {other_names: [rule], purpose: what it does on a message or an event}
+      parameters: {qualifier: PARM, other_names: [options, settings], purpose: its start options}
+      calendars: {qualifier: CAL, other_names: [calendar], purpose: working days and holidays}
+      panels: {other_names: [panel], purpose: ISPF screens}
+  - libraries: ["OPS.&SYSNAME..<kind>", "OPS.SHARED.<kind>"]
+    kinds:
+      parmlib: {other_names: [parameter library], purpose: system parameters, members: [PROGxx, IEASYSxx, COMMNDxx, SMFPRMxx]}
+      proclib: {other_names: [procedure library], purpose: started tasks and cataloged procedures}
+      skeletons: {qualifier: SKELS, other_names: [skeleton], purpose: ISPF file tailoring}
+      messages: {qualifier: MSGS, purpose: ISPF messages}
+roles:
+  scheduler exec: {libraries: ["JOBS.&SYSNAME..REXX"]}
+  jcllib:
+    other_names: [job library, JCL library]
+    purpose: production jobs
+    libraries: [{name: BATCH.PROD.JCL, systems: [SYSA, SYSB]}, {name: BATCH.TEST.JCL, systems: [SYST, SYSD]}]
+  control cards: {other_names: [control library], purpose: SYSIN of utilities, libraries: ["BATCH.&ENV..CNTL"]}
+  cobol source: {other_names: [cobol programs], purpose: sources of the applications, libraries: ["APPL.&ENV..COBOL"]}
+  copybooks: {other_names: [copy library], purpose: COBOL copy members, libraries: ["APPL.&ENV..COPY"]}
+  assembler source: {other_names: [macros], purpose: exits and macros of the system programmers, libraries: ["OPS.&SYSNAME..ASM"]}
+  sql: {other_names: [table definitions], purpose: DDL and queries, libraries: ["APPL.&ENV..SQL"]}
+  sort cards: {purpose: SORT control statements, libraries: ["BATCH.&ENV..SORTCARD"]}
+  linklib: {other_names: [load library], purpose: load modules of the system programmers, libraries: ["OPS.&SYSNAME..LOAD"]}

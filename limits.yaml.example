@@ -65,11 +65,11 @@
 #   max_read_bytes: 65536
 
 # guidance:
-#   # Kinds of library of the site map that the model is shown for one question.
+#   # Kinds of library of the site map whose library names the model is shown for one question.
 #   # Range: 1 to 40. A site map holds at most 40 kinds. Every kind shown is one more line for the
 #   #   model to weigh. The highest value is not measured.
-#   # When reached: The model is not shown the names of the further kinds, so it does not read there
-#   #   by itself.
+#   # When reached: Of the further kinds the model sees what they are called and not their
+#   #   libraries. It can still ask for them.
 #   # Moves with: Nothing.
 #   max_kinds: 6
 #   # Systems of the site map that the model is shown when a question names several.
