@@ -3417,10 +3417,42 @@ def split_fences(content: str) -> tuple[str, list[tuple[str, str]]]:
     return "".join(parts), scripts
 
 
+def citations_text(content: str, evidence: PromptEvidence) -> str:
+    """The text whose citations count: the model's, or the same without the excerpt numbers beside supplied citations
+    where it then lists some. A reply that declines or has no text beyond supplied citations, read either way, is left
+    as written, so that a number beside a citation never makes an answer of it."""
+    from rosetta.agent.cites import without_numbers_beside_citations
+
+    allowed = evidence.allowed_citations
+    supplied, doc_ids = sorted(allowed), evidence.doc_ids
+    bare = without_numbers_beside_citations(content, allowed, doc_ids)
+    if bare == content:
+        return content
+    for text in (content, bare):
+        read = _read_answer(text, evidence)
+        if (read.abstained or is_abstention(read.answer, supplied, supplied=allowed, doc_ids=doc_ids)
+                or not has_answer_body(read.answer, supplied, supplied=allowed, doc_ids=doc_ids)):
+            return content
+    return bare if read.citations and not read.citations_inferred else content
+
+
 def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
-    """Split model output into answer, validated citations and optional script. The allowlist
-    and [n] map come only from `evidence`; scripts pass unvalidated. Marker scans read
-    fence-processed text, so markers in discarded thinking or code never become provenance."""
+    """Split model output into answer, validated citations and optional script; the citations are
+    those of `citations_text`, everything else is the model's text as written."""
+    parsed = _read_answer(content, evidence)
+    text = citations_text(content, evidence)
+    if text == content:
+        return parsed
+    read = _read_answer(text, evidence)
+    of_citations = ("citations", "citations_inferred", "inferred_indices", "cites_rejected_shape_bad",
+                    "cites_rejected_unmapped", "cites_rejected_fragment", "cites_repaired")
+    return parsed.model_copy(update={name: getattr(read, name) for name in of_citations})
+
+
+def _read_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
+    """One reading of a text, for `parse_answer`. The allowlist and [n] map come only from
+    `evidence`; scripts pass unvalidated. Marker scans read fence-processed text, so markers in
+    discarded thinking or code never become provenance."""
     from rosetta.agent.cites import (
         CITATIONS_HEADER_RE,
         extract_body_and_citations,

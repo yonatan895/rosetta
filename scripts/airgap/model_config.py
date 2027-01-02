@@ -365,7 +365,21 @@ def _openwebui_is_whole(keys: Keys) -> Iterator[str]:
                "Set them, or opt out with OPENWEBUI_ENABLED=false")
 
 
-OPENWEBUI_CHECKS = (own_at("openwebui."), _openwebui_is_whole)
+@rule
+def _references_have_numbers(keys: Keys) -> Iterator[str]:
+    """For every served model: its key decides whether an earlier answer enters its prompt without numbers."""
+    name = "ANSWER_EXCERPT_NUMBERS_ENABLED"
+    if not keys["OPENWEBUI_ENABLED"] or not keys["OPENWEBUI_REFERENCES_ENABLED"]:
+        return
+    models = models_of(keys.raw)["models"]
+    without = [model["id"] for model in models if model["settings"].get(name) != "true"]
+    if without or not (models or keys[name]):
+        fix = f"evidence.excerpt_numbers: true for {', '.join(without)} in the models file" if without else f"{name}=true"
+        yield (f"OPENWEBUI_REFERENCES_ENABLED=true needs {name}=true: without it the small numbers of earlier answers reach "
+               f"the model, which can copy one that names another excerpt now. Set {fix}, or keep OPENWEBUI_REFERENCES_ENABLED=false")
+
+
+OPENWEBUI_CHECKS = (own_at("openwebui."), _openwebui_is_whole, _references_have_numbers)
 ACCESS_CHECKS = (own_at("networkPolicy.", "feedback."), _allow_list_has_a_policy, _store_has_its_secret,
                  _store_is_closed, _store_is_on, *OPENWEBUI_CHECKS)
 
