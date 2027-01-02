@@ -51,6 +51,16 @@ MAP_TOOL = "zos_program_map"
 SITE_TOOL = "site_tool"
 ALL_SOURCES: Mapping[str, str] = MappingProxyType({**SOURCES, PROGRAM_TOOL: "zos", JAVA_TOOL: "zos", MAP_TOOL: "zos", SITE_TOOL: "site"})
 
+# What a tool of the site may ask for beside these: what the operator wrote of a system. It is no tool: no planner has it, no source is asked.
+SITE_MAP = "site_map"
+
+
+def for_site_tools(offered: Iterable[str]) -> list[str]:
+    """The reads that a tool of the site may declare where these tools are offered: with one of data sets, as in a prompt, the site map too;
+    also where the site has none, for there the read says so."""
+    names = [*offered]
+    return [*names, SITE_MAP] if {*names} & {*ZOS_TOOLS} - {*JOB_TOOLS, *FILE_TOOLS} else names
+
 
 def of(source: str) -> tuple[str, ...]:
     """The source's tools as the refusals name them: those of z/OS that read data sets before those that read jobs."""

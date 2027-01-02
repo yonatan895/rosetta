@@ -11,12 +11,14 @@ import json
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
 import httpx2
 import pytest
 from scripts.airgap import presets
 
+from rosetta import site_map, zos_systems
 from rosetta.agent import (
     answer_tools,
     live_state,
@@ -30,6 +32,7 @@ from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
 from rosetta.agent.read_parts import TurnReads
 from rosetta.agent.site_calls import SiteTools
+from rosetta.agent.site_drafts import Asked, Draft
 from rosetta.agent.site_runner import RunnerError, SiteRunner
 from rosetta.agent.site_tool import Rest, SiteTool, SiteToolObservation
 from rosetta.agent.source_result import MadeFor, SourceRead, SourceResult
@@ -327,6 +330,69 @@ async def test_a_name_that_cannot_be_is_refused_and_no_error_of_the_tool():
     assert ([one.body for one in done.seen], done.zos.made) == (["refused " * 5 + "refused"], []), done.seen
 
 
+# What the operator wrote of a system, for each way to be given it and not to be.
+_MAP = site_map.read_yaml(Path("docs/site-map.example.yaml").read_text())
+_SYSTEMS = zos_systems.load(json.dumps({"default": "", "connectors": [
+    {"id": "prod", "url": "http://prod", "systems": ["SYSA", "SYSB"], "groups": ["staff"], "hints": []},
+    {"id": "test", "url": "http://test", "systems": ["SYST"], "groups": ["testers"], "hints": []}]}))
+MAPPED = _tool("site_looks", """
+def run(reads, systems):
+    def said(its):
+        return f"{its.system} {its.symbols.get('ENV')} {len(its.rows)} {its.rows[-1]['library']}" if its.ok else f"{its.why} {its.told}".strip()
+    return "; ".join(map(said, reads.several([("site_map", {"system": None if one == "-" else one}) for one in systems.split()])))
+""", ["site_map"], systems=TEXT)
+_A, _B, _NO_MAP = "SYSA PROD 7 BATCH.PROD.JCLLIB", "SYSB PROD 7 BATCH.PROD.JCLLIB", "unavailable this site has no site map"
+
+
+@pytest.mark.parametrize(("several", "its_map", "question", "asked", "says"), [
+    # Another user's system, one that the question leaves out and one that nobody has look the same.
+    (True, _MAP, "Is it set on SYSA?", "SYSA PRODA - SYSB SYST NOSUCH", [_A, _A, _A, "refused", "refused", "refused"]),
+    (True, _MAP, "Compare SYSA and SYSB", "SYSB -", [_B, "refused"]),
+    (True, None, "Is it set on SYSA?", "SYSA SYST", [_NO_MAP, "refused"]),
+    # Without a systems file whoever reads z/OS may ask about each system of the map.
+    (False, _MAP, "Is it set?", "SYST NOSUCH -", ["SYST TEST 7 BATCH.TEST.JCLLIB", "not_readable the site map has no system of this name", _A]),
+    (False, _MAP, "Compare SYSA and SYSB", "-", ["not_one the question does not say which system is meant"]),
+    (False, None, "Is it set?", "SYSA -", [_NO_MAP, _NO_MAP]),
+    (False, {**_MAP, "systems": {"SYSC": {}}, "default_system": "SYSC", "roles": {"lib": {"libraries": ["OPS.&SYSNAME..LIB", "OPS.LIB"]}}}, "Is it set?", "SYSC", ["SYSC None 1 OPS.LIB"]),
+], ids=["ours", "two", "ours-no-map", "one-connector", "which", "no-map", "no-symbols"])
+async def test_a_tool_learns_of_the_site_map_what_its_users_own_reads_may_reach(several, its_map, question, asked, says):
+    settings = _wide(tool_research_site_map=json.dumps(its_map) if its_map else "")
+    systems = zos_systems.choose(_SYSTEMS, settings.site_map(), ("staff",), (question,)) if several else None
+    done = await _ask_site(Runner(MAPPED), _call("site_looks", systems=asked), settings=settings, searched=(question,), systems=systems)
+    (seen,) = done.seen
+    assert seen.body.split("; ") == says and done.zos.made == []
+    good = [one.split()[0] for one in says if "LIB" in one]
+    assert [one.shown for one in seen.rests if one.whole] == good
+    assert (site_tool.FROM_SITE_MAP in seen.ledger_line(), site_tool.PART_MISSING in seen.ledger_line()) == (bool(good), len(good) < len(says))
+    assert "NOSUCH" not in seen.ledger_line() and "PRODA" not in seen.ledger_line()
+
+
+async def test_a_look_into_the_site_map_takes_no_read_and_names_its_libraries_alone():
+    """A name that the program made with a symbol stays a guess, and a kind of library is no name of a job."""
+    reads = _tool("site_fills", """
+def run(reads, n):
+    its = reads.site_map(system="SYSA")
+    library = next(row["library"] for row in its.rows if row["kind"] == "proclib")
+    got = reads.several([("member_list", {"library": library}), ("job_status", {"job_name": "PROCLIB"}),
+                         *(("dataset_read", {"dataset": f"TCP.{its.symbols['SYSNAME']}.DATA{k}"}) for k in range(10))])
+    return " ".join(one.why or "read" for one in got) + " TCP.SYSA.DATA0"
+""", ["site_map", "member_list", "job_status", "dataset_read"], n=TEXT)
+    rows = {"member_list": {"whole": True, "rows": [{"name": "X", "changed": "", "lines": None}]},
+            "job_status": {"whole": True, "rows": [{"job_name": "J", "job_id": "JOB00001", "status": "OUTPUT", "completion": ""}]}}
+    done = await _ask_site(Runner(reads), _call("site_fills", n="x"), _call("member_list", library="OPS.SHARED.PROCLIB"), _ask("TCP.SYSA.DATA0"),
+                           zos=Zos(**rows), settings=_wide(tool_research_site_map=json.dumps(_MAP), tool_research_tools=f"{ALL},job_status"))
+    assert done.seen[0].body == "read " * 12 + "TCP.SYSA.DATA0"
+    assert [(one.key, one.further) for one in done.zos.made[:3]] == [("OPS.SYSA.PROCLIB(*)", False), ("PROCLIB", True), ("TCP.SYSA.DATA0", True)]
+    assert [one.key for one in done.zos.made[12:]] == ["OPS.SHARED.PROCLIB(*)"] and done.ledger.stop_reason == "invalid_arguments"
+
+
+@pytest.mark.parametrize(("catalogue", "offered"), [(("dataset_lines",), True), (("job_status", "uss_read", "manuals_search"), False)])
+def test_the_site_map_is_for_whoever_may_read_data_sets(catalogue, offered):
+    draft = Draft(None, Asked("site_looks", ("", ""), {"systems": "SYSA"}, ""))
+    draft.tool = MAPPED[0]
+    assert (draft.site.offered(catalogue, ()).tools != {}, "it declares site_map" not in draft.why_not(catalogue, ())) == (offered, offered)
+
+
 # ---- a tool cannot spend what a user needs
 
 LOOKS = _tool("site_looks", """
@@ -605,7 +671,7 @@ async def test_the_planner_may_read_what_was_listed_for_a_tool(path, sent):
     assert done.ledger.stop_reason == ("model_done" if sent else "invalid_arguments")
 
 
-@pytest.mark.parametrize("name", contract.READS)
+@pytest.mark.parametrize("name", [name for name, its in contract.READS.items() if not its.local])
 async def test_a_read_gives_the_names_that_its_source_wrote_and_none_that_the_program_asked_for(name, monkeypatch):
     """Whatever the text of a read repeats of its request: the libraries of a map, what was looked for, a query."""
     asked, data = SourceRead(name, "PROGRAM.WROTE.IT", {"template": "t", "parameters": {"earliest": "-1h"}}, "PROGRAM.WROTE.IT"), {"lines": ["OF.A.READ"]} if contract.READS[name].lines else {"rows": [{"name": "OF.A.READ", "number": 1}]}
@@ -614,7 +680,7 @@ async def test_a_read_gives_the_names_that_its_source_wrote_and_none_that_the_pr
     async def made(read):
         return [_hit()] if name == "manuals_search" else _obs(read.shown, "Libraries, in this order: PROGRAM.WROTE.IT. Not searched: PROGRAM.WROTE.IT")
     call = site_calls._Call(SiteTools({"site_one": READ_ONE[0]}), site_calls.Used(), site_calls.Loop(
-        lambda *_: asked, lambda _: False, made, lambda _: 1, lambda: 60.0, {}, answer_tools._in_turn), SourceRead("site_tool", "k", {"tool": "site_one", "arguments": {}}), ())
+        lambda *_: asked, lambda _: False, made, lambda _: 1, lambda: 60.0, {}, answer_tools._in_turn, dict), SourceRead("site_tool", "k", {"tool": "site_one", "arguments": {}}), ())
     await call._read([(name, {"dataset": "PROGRAM.WROTE.IT"})])
     seen = SiteToolObservation(**call._facts(), outcome="complete")
     assert seen.plain == seen.own_text == ("" if name == "manuals_search" else "OF.A.READ")

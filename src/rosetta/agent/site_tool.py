@@ -23,7 +23,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.source_result import Outcome, OutcomeText, Shortfall, SourceRead, SourceResult
 from rosetta.site_tools import contract
-from rosetta.tool_names import MAP_TOOL, SITE_TOOL
+from rosetta.tool_names import MAP_TOOL, SITE_MAP, SITE_TOOL
 
 MARKER: Final = observation_marker(FRAME)
 PROMPT_CUT_MARKER: Final = "[text cut to fit the prompt]"
@@ -54,6 +54,7 @@ SYSTEM_PROMPT_SITE_TOOL_EXTENSION: Final = (
 PART_MISSING: Final = "Part of what it read is missing, so what it does not mention may exist."
 FROM_MANUALS: Final = "Of the manuals it has what a manual says, not what this system holds."
 FROM_MAPS: Final = "Of a call map it has what stands in JCL and load modules, not what ran."
+FROM_SITE_MAP: Final = "Of the site map it has what the operators wrote, not what the system says."
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +206,8 @@ class SiteToolObservation(SourceResult):
         tools = {one.tool for one in self.rests}
         return " ".join(filter(None, (
             f"It rests on: {_told(self.rests)}." if self.rests else "It read nothing.",
-            PART_MISSING if self.part_missing else "", FROM_MANUALS if MANUALS in tools else "", FROM_MAPS if MAP_TOOL in tools else "")))
+            PART_MISSING if self.part_missing else "", FROM_MANUALS if MANUALS in tools else "", FROM_MAPS if MAP_TOOL in tools else "",
+            FROM_SITE_MAP if any(one.tool == SITE_MAP and one.whole for one in self.rests) else "")))
 
     def _frame_facts(self) -> str:
         return f"tool={self.target}"

@@ -23,6 +23,7 @@ from rosetta.agent.site_runner import RunnerError, SiteRunner
 from rosetta.agent.site_tool import SiteTool, SiteToolObservation
 from rosetta.agent.splunk_tool import SplunkOffer
 from rosetta.site_tools import contract, runs
+from rosetta.tool_names import for_site_tools
 
 PATH: Final = "/v1/site-draft"
 AN_HOUR: Final = 30
@@ -122,7 +123,7 @@ class Draft:
     def why_not(self, catalogue: Collection[str], offers: Sequence[SplunkOffer]) -> str:
         """Why this author cannot call it here, "" when they can."""
         assert self.tool is not None
-        if missing := sorted(set(self.tool.form["reads"]) - set(catalogue)):
+        if missing := sorted(set(self.tool.form["reads"]) - set(for_site_tools(catalogue))):
             return f"it declares {contract.listed(missing)}, which you may not use or which this deployment does not offer"
         if not self.site.offered([*catalogue], offers).tools:
             return "a Splunk template of this site has its name. Choose another"

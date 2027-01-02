@@ -311,7 +311,18 @@
   "why not_online: it is not on disk, or its entry does not say so",
   "why refused: Rosetta did not send it: a name or a value in it has a wrong form, is not allowed, or is not tried at the moment",
   "why unavailable: the source gave no answer, or none that can be used",
-  "why wrong_kind: it is something that this read does not take, such as a library, a directory or data that is no text"
+  "why wrong_kind: it is something that this read does not take, such as a library, a directory or data that is no text",
+  "read site_map",
+  "site_map ends a call with: site_map of A was cut before anything of it came",
+  "site_map ends a call with: site_map of A was not read: no read or no time was left, or it is too large",
+  "site_map.rows.kind: text",
+  "site_map.rows.library: text",
+  "site_map.rows: rows",
+  "site_map.symbols: texts",
+  "site_map.system: text",
+  "site_map: empty_is_cut is False",
+  "site_map: never_empty is False",
+  "site_map: never_whole is False"
  ],
  "at_least": {
   "tools of a site": 20,
@@ -360,7 +371,8 @@
   "texts of 64 characters of splunk_explore": 58,
   "calls of one question": 2,
   "rows of dataset_lines with find": 200,
-  "characters of a line of dataset_lines": 1000
+  "characters of a line of dataset_lines": 1000,
+  "reads of one call by site_map": 12
  },
  "values": {
   "identifier": [
@@ -1003,6 +1015,18 @@
    {
     "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
    }
+  ],
+  "site_map": [
+   {},
+   {
+    "system": "A"
+   },
+   {
+    "system": "a b|\"'\\א%*"
+   },
+   {
+    "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
   ]
  },
  "recorded": {
@@ -1221,6 +1245,24 @@
       "text": "a"
      }
     ]
+   }
+  ],
+  "site_map": [
+   {
+    "rows": [
+     {
+      "kind": "a",
+      "library": "a"
+     },
+     {
+      "kind": "a",
+      "library": "a"
+     }
+    ],
+    "system": "a",
+    "symbols": {
+     "A": "a"
+    }
    }
   ]
  },

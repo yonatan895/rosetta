@@ -1545,7 +1545,7 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
   of [ADR-0017 S22](adr/0017-tool-directed-research.md) makes good, and a search whose text the bridge cannot send. Searches of the manuals
   count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
-- A tool that the site made itself ([ADR-0036](adr/0036-site-tools.md)) is offered where `SITE_TOOLS_URL` names their runner ([how to turn it on](deploy.md#site-tools)). A question has 2 calls and 12 reads of such tools, which count
+- A tool that the site made itself ([ADR-0036](adr/0036-site-tools.md)) is offered where `SITE_TOOLS_URL` names their runner ([how to turn it on](deploy.md#site-tools)). A question has 2 calls and 12 reads of such tools ([looks into the site map](adr/0036-site-tools.md#the-site-map-as-a-read) aside), which count
   against the fixed 20 z/OS and 30 live reads alone, never against your keys or a step. A call takes at most half of the stage's time left.
 - `POST /v1/site-draft` exists only with `SITE_TOOL_AUTHOR_GROUPS` ([how](deploy.md#site-tool-drafts)). It makes one call of a tool that is not live, with the groups, limits, names and audit of a question of its author, and asks no model.
   The draft is in no list, prompt or record. A second one at the same time gets `draft_running`, the 31st in an hour `too_many_drafts`; each pod counts alone.

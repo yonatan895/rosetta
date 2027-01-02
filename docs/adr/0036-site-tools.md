@@ -30,7 +30,7 @@ Only a release of ours changes what forbids it, unless the row names somebody el
 | **Pass for one of ours, change our prompt or close a frame** | Prefix `site_`; descriptions in a closed alphabet, without a name of ours, under a heading that says who wrote them; an own frame. The agent checks the list again | A runner that offers `dataset_read`; a result with each delimiter |
 | **Crowd ours out of the prompt** | At most 20 tools, whose lines are shortened and left out first | Falling room |
 | **Use up a turn** | 2 calls, 12 reads a question, 2 call maps a call, first come, counted against the fixed 20 z/OS and 30 live reads (S34) alone. So ours always keep at least 8 z/OS and 18 live reads. A call takes at most half of the time left, gives its planning step back; its text gets room after ours | A greedy tool; then ours make 8 and 18 |
-| **Open names for our own tools** | Its text names nothing. Only the lines of the reads made for it do | A tool that prints computed names; the planner's read of one is refused unsent |
+| **Open names for our own tools** | Its text names nothing. Only the lines of the reads made for it do, and the operators' libraries of a [site map](#the-site-map-as-a-read) | A tool that prints computed names; the planner's read of one is refused unsent |
 | **Stop z/OS reads for everybody** by guessed names | A read is ordinary only if [its name was given or read](#which-names-are-ordinary). Any other is a look, sent only while less than half of a limit on refused names is used | A name in a `text`; 50 refused names, then a user's own read |
 | **Let a draft reach anyone but its author, or stay** | [A draft](#try-a-draft-on-live-data) travels in one request, runs once and is answered there. It never enters the ConfigMap, the list or a prompt; only `deploy` puts a tool live. The operator names the authors | A user who is no author; list and next prompt after a draft |
 | **Read what its user may not** | The agent makes each read, with its checks, masking and audit. A tool is offered only to a user who may use every source it declares; an undeclared read is refused. The operator sets groups and lists | A user without Splunk; an undeclared read |
@@ -144,11 +144,21 @@ UNIX files, call maps, GitLab, the manuals and the general Splunk search (2026-1
 
 - **Names.** A `uss_path` is ordinary by the loop's own rule; one put together by the code is a look, also from a `uss_list`, and each refused path counts. A map is one look when one of its names is no ordinary one.
   A project or path of GitLab made up by the code blocks no account: the gateway's list of projects decides.
-- **Counts.** Each read is one of the 12. A map opens up to 20 programs in one session, so a call may make 2. A general search makes up to 10 at Splunk; those of tools may use half of the 20 further ones a minute that all callers share: the gateway counts them.
+- **Counts.** Each read is one of the 12. A map opens up to 20 programs in one session, so a call may make 2. The site map [has a count of its own](#the-site-map-as-a-read). A general search makes up to 10 at Splunk; those of tools may use half of the 20 further ones a minute that all callers share: the gateway counts them.
 - **Rights.** Offered only while the operator offers every read that the tool declares, to users of every source. GitLab's token and groups and the open fields of the catalogue stay as they are.
 - **Data that goes from one source to another.** Reviewed code may make a query of what it read, as the planner may today, to the same places. Each query for `search_code` or `manuals_search` passes the screens
   that the loop has for a query written by the model; one that they refuse is `refused` and is not sent. They look at the text, not at where it came from.
 - **The reader's line** adds for the manuals "what a manual says, not what this system holds"; no passage becomes a citation. For a map: "what stands in JCL and load modules, not what ran".
+
+<a id="the-site-map-as-a-read"></a>**The [site map](../deploy.md#site-map) as a read** (2027-01-02). LPARs share one procedure, and a symbol in a DD decides what each of them reads. `site_map` gives the symbols and libraries of one system, from the operators' file.
+
+- **Nobody is asked,** so it is none of the 12 reads, has no audit line, and is bounded by itself: 12 in a call, each with at most the 480 libraries that the file may hold.
+- **Which system:** with a [systems file](../deploy.md#systems-file) those that the other reads of this user and question reach. Any other is `refused` in the same way, whether it exists or not, and also where there is no map.
+  Without that file there is one connection, and who may read through it may read each library of the map: so any system of the map, and `not_readable` for another. No map is `unavailable`; a system without symbols has empty `symbols`.
+- **Names:** a library of the map is ordinary, as for the planner (S29). A symbol's value, a kind and a name that the code fills in are not: that name is a look.
+- **Not given:** other names of a system, purposes, members, conventions, command replies, and that a library was left out because a symbol of it is not defined.
+- **The reader's line** adds "what the operators wrote, not what the system says".
+- **Offered** to whoever is offered a read of data sets, also at a site without a map: a tool can do the rest of its work, and its text says what is missing. Left out, the same tool would come and go with a file.
 
 **Not in the contract yet:**
 
@@ -201,6 +211,7 @@ and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 | `list_repository_tree` | `project`, `path`?, `ref`?, `start`? | `rows` of one directory: `path`, `type` (`blob`, `tree`, `commit`); `next`: the `start` that goes on, or `None`. [Not `whole`](#pages) while `next` is a number |
 | `search_code` | `project`, `query`, `ref`?, `start`? | `rows`: `path`, `text` (some lines around the match), `first_line` (the number of the first of them; which of them matches is not said); `next`. [Not `whole`](#pages) while `next` is a number |
 | `manuals_search` | `query` | `rows`: `document`, `page`, `heading`, `text`. The best passages, so never `whole` |
+| `site_map` | none but `system`? | `system`; `symbols`: name to value; `rows`, in search order within a kind: `kind` (the site's word), `library`. [Whole or not at all](#the-site-map-as-a-read) |
 
 <a id="pages"></a>**Pages.** `list_repository_tree` and `search_code` are not `whole` while `next` is a number, nor where the list ends at the last page that the gateway asks for: there `next` is `None`.
 A case that gives a number and says nothing of `whole` reads as not `whole`.
@@ -209,7 +220,7 @@ A case that gives a number and says nothing of `whole` reads as not `whole`.
 
 <a id="open-words"></a>**Open words.** The words of `dataset_list.kind` and `job_status.status` are no closed list: a tool has to expect another one.
 
-Every read of z/OS also takes `system`; without it, the system of the question. A Splunk search that takes one has it among its `parameters`. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
+Every read of z/OS, and `site_map`, also takes `system`; without it, the system of the question. A Splunk search that takes one has it among its `parameters`. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
 same in every run, in UTC; z/OS times are local.
 
 <a id="a-read-that-failed-or-was-cut"></a>

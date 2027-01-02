@@ -37,7 +37,7 @@ from rosetta.program_reader import asked
 from rosetta.program_reader.enterprise_cobol import views
 from rosetta.program_reader.java import asked as java
 from rosetta.site_tools import child, contract, runs, service
-from rosetta.tool_names import ALL_SOURCES
+from rosetta.tool_names import ALL_SOURCES, SITE_MAP
 from tests.site_tool_samples import ENDS, HOSTILE, HOSTILE_FORM, USEFUL, files
 
 NOW = "2026-01-01T00:00:00"
@@ -239,6 +239,8 @@ LATER = {
                     {"query": (" a", "query of search_code is 2 to 200 printable characters")}, ""),
     "manuals_search": ({"query": "IEF450I"}, {"rows": [{"document": "Messages", "page": "12", "heading": "IEF450I", "text": "The step"}]},
                        {"query": ("a" * 201, "query of manuals_search is 2 to 200"), "system": ("SYS1", "manuals_search has no argument system")}, NO_ROW),
+    "site_map": ({"system": "SYSA"}, {"system": "SYSA", "symbols": {"SYSNAME": "SYSA"}, "rows": [{"kind": "proclib", "library": "SYS1.PROCLIB"}]},
+                 {"library": ("A.B", "site_map has no argument library: it takes system"), "system": ("", "system of site_map is a text of 1 to 64")}, ""),
     "splunk_explore": ({"form": "top", "source": "steps", "by": ["job"], "filters": [{"field": "cc", "op": "is", "values": ["S0C7", 4]}], "earliest": "-4h"},
                        {"rows": [{"job": "PAY", "n": "3"}]},
                        {"form": ("spl", "form of splunk_explore is one of rows, top,"), "by": (["job | delete"], "by of splunk_explore holds texts of 1 to 64"),
@@ -307,6 +309,27 @@ def test_a_call_may_ask_for_two_call_maps():
         outcome("os.write(1, json.dumps({'reads': [['zos_program_map', {'library': 'A.L', 'member': 'M2'}]]}).encode()); os._exit(0)", **made)
 
 
+def test_looks_into_the_site_map_have_a_bound_of_their_own_beside_the_reads():
+    """Twelve of each fit into a run and into a case, one more does not; and no half of one is held back, for none comes so."""
+    reads, symbols = ["site_map", "dataset_read"], {"SYSNAME": "S", "#A@": "0012"}
+
+    def tool(looks, others):
+        asks = [("site_map", {"system": f"S{n}"}) for n in range(looks)] + [("dataset_read", {"dataset": f"A.B{n}"}) for n in range(others)]
+        gives = {"site_map": {"system": "S", "symbols": symbols, "rows": [{"kind": "a", "library": "A.B"}] * 2}, "dataset_read": {"lines": ["a", "b"]}}
+        code = f"def run(reads):\n    got = reads.several({asks})\n    return str([one.symbols for one in got[:1]]) + str(all(one.whole for one in got))"
+        return files("site_a", code, reads, {}, [{"arguments": {}, "must_hold": [f"[{symbols}]True"], "reads": [
+            {"read": name, "arguments": given, "gives": gives[name]} for name, given in asks]}])
+    full = tool(12, 12)
+    assert runs.judge(full)["passed"] and [one for texts in runs.when_half_is_held_back(full[1], runs.read(full)).texts.values() for one in texts if "site_map" in one] == []
+    for looks, others, told in ((13, 0, "a call may make 12 reads of site_map; with these it would be 13"), (1, 13, "a call may make 12 reads; with these it would be 13")):
+        assert told in runs.judge(tool(looks, others))["cases"][0]["failed"]
+    form = {**FORM, "reads": reads}
+    cut = {"read": "site_map", "arguments": {}, "whole": False, "gives": {"system": "S", "symbols": {}, "rows": []}}
+    assert "site_map comes whole or not at all" in _said(form, cases=[{**CASE, "reads": [cut]}])[0]
+    wrong = runs.run(b"def run(reads):\n    return reads.site_map('S').why", form, {}, {}, NOW)
+    assert wrong["error"]["text"].startswith("site_map takes its arguments by name: reads.site_map(system=...)")
+
+
 def test_words_of_a_file_of_cases_do_not_pass_for_ours(tmp_path):
     """`told` is ours only where the agent made the read. What a file of cases calls so stands on the page as a text of the tool, or nowhere."""
     code = "def run(reads, n):\n    a = reads.manuals_search(query='ab')\n    return a.told if n == 'x' else a.rows[0]['text']"
@@ -368,7 +391,8 @@ def test_kinds_and_names_are_those_that_the_product_has():
     assert (contract._SEARCHES, contract._IN_PARTS) == (splunk_explore.FORMS, splunk_explore._INNER_KEYS)
     assert all(program_map._leads(views.Link(how)) for how in mapped["how"].split("|")[1:])
     assert set(contract.READS["uss_list"].rows["kind"].split("|")) == {*backend.FILE_KINDS.values(), "other"}
-    assert {name for name, read in contract.READS.items() if read.on_system} == {name for name in contract.READS if ALL_SOURCES[name] == "zos"}
+    assert {name for name, read in contract.READS.items() if read.on_system} == {
+        name for name in contract.READS if name == SITE_MAP or ALL_SOURCES[name] == "zos"}
     # So a description, which has no underscore, cannot name one of them.
     assert all("_" in name for name in ALL_SOURCES)
 
@@ -917,6 +941,12 @@ def test_the_guide_says_what_the_contract_has_and_its_own_example_is_right(tmp_p
     (form, cases), (code,) = (re.findall(rf"^```{kind}\n(.*?)^```$", guide, re.DOTALL | re.MULTILINE) for kind in ("yaml", "python"))
     own = [one.encode() for one in (form, code, cases)]
     assert runs.judge(own, "site_report_total")["passed"]
+    (fills,) = re.findall(r"^    known = .*\n    name = re\.sub.*$", guide, re.MULTILINE)
+    its = {"ok": True, "why": "", "whole": True, "system": "SYSA", "symbols": {"SYSNAME": "SYSA"}, "rows": []}
+    for dd, name in (("TCP.&SYSNAME..PARM", "TCP.SYSA.PARM"), ("TCP.&SYS.PARM", "TCP.&SYS.PARM"), ("&&TEMP", "&&TEMP")):
+        said = runs.run(f"import re\ndef run(reads, dd, system):\n{fills}\n    return name".encode(), {"reads": ["site_map"]}, {"dd": dd, "system": "SYSA"},
+                        {contract.key_of("site_map", {"system": "SYSA"}): its}, NOW)
+        assert said == {"text": name}
 
     # What its table of refusals quotes is what a writer sees.
     said = [runs.NO_WALLS_TOLD, *runs.STOPPED.values()]

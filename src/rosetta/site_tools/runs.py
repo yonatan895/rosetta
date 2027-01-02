@@ -288,6 +288,8 @@ def when_half_is_held_back(tool_py: bytes, found: Mapping[str, Any]) -> Halves:
     out, until, stopped_ = Halves(), time.monotonic() + JUDGE_S, False
     for name in found["tool"]["reads"]:
         its, best = contract.READS[name], None
+        if its.local:
+            continue
         for number, case in enumerate(found["cases"], 1):
             of_it = [(json.loads(key)[1], key) for key in case["reads"] if json.loads(key)[0] == name]
             sizes = {key: len(case["reads"][key].get(its.content) or []) for _, key in of_it}

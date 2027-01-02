@@ -27,7 +27,7 @@ from rosetta.agent.splunk_tool import SplunkOffer, audit_name, template_named
 from rosetta.logs import json_log
 from rosetta.retrieve.query import SearchHit
 from rosetta.site_tools import contract, runs
-from rosetta.tool_names import ALL_SOURCES, USS_LIST
+from rosetta.tool_names import ALL_SOURCES, SITE_MAP, USS_LIST, for_site_tools
 from rosetta.zos_names import names_apart
 
 log = logging.getLogger("agent")
@@ -53,7 +53,7 @@ class SiteTools:
         """Those of which the turn has every read that they declare, which is what its user may use and the operator offers. A
         Splunk template of the same name wins."""
         return replace(self, tools={name: tool for name, tool in self.tools.items()
-                                    if set(tool.form["reads"]) <= set(catalogue) and template_named(name, splunk_offers) is None})
+                                    if set(tool.form["reads"]) <= set(for_site_tools(catalogue)) and template_named(name, splunk_offers) is None})
 
 
 @dataclass(slots=True)
@@ -71,7 +71,7 @@ class Loop:
     """What a call needs of the loop that makes it. `check` gives the read that a request comes to, on its system, None where Rosetta has
     none; `screened_out` says of a query that a tool wrote whether the screens for a model's queries refuse it; `make` makes one read, gives
     None where the stage's time ended first and raises `NoAnswer`; `room` is how many more reads of a source the question has. `together` awaits the reads of
-    one round, at the same time where the steps of the loop may."""
+    one round, at the same time where the steps of the loop may. `site_map` answers from the operator's file, which asks nobody."""
 
     check: Callable[[str, Mapping[str, Any]], SourceRead | None]
     screened_out: Callable[[SourceRead], bool]
@@ -80,6 +80,7 @@ class Loop:
     left: Callable[[], float]
     schemas: Mapping[str, Mapping[str, Any]]
     together: Callable[[Sequence[Awaitable[tuple[Rest, dict[str, Any]]]]], Awaitable[list[tuple[Rest, dict[str, Any]]]]]
+    site_map: Callable[[Mapping[str, Any]], dict[str, Any]]
 
 
 _EDGE: Final = "A-Za-z0-9#$@"
@@ -87,7 +88,7 @@ _EDGE: Final = "A-Za-z0-9#$@"
 
 def names_of(tool: str, given: Mapping[str, Any]) -> list[str]:
     """The names of a read that z/OS may refuse; none of a read of another source, where a wrong name blocks nobody."""
-    if ALL_SOURCES[tool] != "zos":
+    if ALL_SOURCES.get(tool) != "zos":
         return []
     names = [given[key] for key in ("dataset", "pattern", "library", "job", "job_id", "job_name", "owner", "path") if key in given]
     return [*names, *([given["member"]] if "member" in given else []), *given.get("libraries", ())]
@@ -202,15 +203,22 @@ class _Call:
 
     async def _read(self, wanted: Sequence[tuple[str, Mapping[str, Any]]]) -> None:
         """Make these reads and keep their answers. Which are made is settled for all of them before the first is."""
-        reads = [self._admit(name, given) for name, given in wanted]
+        reads = ["" if name == SITE_MAP else self._admit(name, given) for name, given in wanted]
         looks = await asyncio.to_thread(lambda: [not all(stands(one, self._texts) for one in names_of(name, given)) for name, given in wanted])
         until = self._until - LAST_RUN_S
         made = await self._loop.together([
-            self._one(name, read, look, until) for (name, _), read, look in zip(wanted, reads, looks, strict=True)])
+            self._looked_up(given) if name == SITE_MAP else self._one(name, read, look, until)
+            for (name, given), read, look in zip(wanted, reads, looks, strict=True)])
         for (name, given), (rest, answer) in zip(wanted, made, strict=True):
             self._answers[contract.key_of(name, given)] = answer
             self._rests.append(rest)
             self._texts += rest.names
+
+    async def _looked_up(self, given: Mapping[str, Any]) -> tuple[Rest, dict[str, Any]]:
+        """What the site map says of a system. It is counted nowhere but in the contract, and only its libraries are names."""
+        answer = self._loop.site_map(given)
+        state = "whole" if answer["ok"] else f"not read: {answer['told'] or contract.WHY[answer['why']]}"
+        return Rest(SITE_MAP, state, answer["ok"], answer.get("system", ""), tuple(row["library"] for row in answer.get("rows", ()))), answer
 
     async def _one(self, name: str, read: SourceRead | str, look: bool, until: float) -> tuple[Rest, dict[str, Any]]:
         """One read and its answer; `read` is a text where it is not made."""

@@ -5173,3 +5173,10 @@ Nothing is removed from the extension surface.
 - `GUIDE.md` now says which systems a tool may read and when guessed names are no longer sent. `new` writes it again.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 A site's own tool can use the site map
+
+- A tool that the site writes can ask for the symbols and libraries of one system with the new read `site_map`, so it can follow a symbol in a shared procedure. The answer says that the operators wrote it.
+- `new` writes the new `GUIDE.md`. Earlier releases refuse a tool that declares this read. Other tools do not change.
+
+Nothing is removed from the extension surface.

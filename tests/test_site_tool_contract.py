@@ -144,7 +144,7 @@ def _gives(read):
     def value(kind, last):
         if "|" in kind:
             return kind.split("|")[-last]
-        return None if last and kind.endswith("?") else {"text": "a", "whole": 1, "flag": True}[kind.rstrip("?")]
+        return None if last and kind.endswith("?") else {"text": "a", "whole": 1, "flag": True, "texts": {"A": "a"}}[kind.rstrip("?")]
     rows = ["a"] if read.lines else [{"ANY": "a"}] if read.rows is None else [{key: value(kind, last) for key, kind in read.rows.items()} for last in (0, 1)]
     return {read.content: rows, **{key: value(kind, 1) for key, kind in read.others.items()}}
 
