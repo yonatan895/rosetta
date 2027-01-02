@@ -374,8 +374,8 @@ _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agen
 
 # References by source (docs/agent.md#references-by-source), while RAG_REFERENCES_BY_SOURCE=true: the numbers of an answer count
 # from 1 by first appearance, each is the place of its excerpt among the sources sent (what Open WebUI opens for [n]), and one
-# section grouped by document takes the place of the lists. Its heading is one that `_CitationsFilter` always hides in a model's
-# text, so that outside code it is the Pipe's own: an earlier answer goes to the agent with the agent's list in its place.
+# section grouped by document takes the place of the lists, under a heading that `_CitationsFilter` hides in a model's text.
+# An earlier answer goes to the agent as it stands.
 BY_SOURCE_ENV = "RAG_REFERENCES_BY_SOURCE"
 SECTION_HEADING = "### Citations:"
 NONE_CITED = "No manual page was cited."
@@ -896,7 +896,7 @@ def _stored_answer(text: str) -> tuple[str, str, str]:
     summary block; and the line that a summary failed, which stands last and stays in the chat the agent reads."""
     body, _, added = split_reference(text)
     text, block = _take_compact(body + added)
-    text = _with_the_agents_list(_without_folded(text))
+    text = _without_folded(text)
     body = text.rstrip()
     if body.endswith(_COMPACT_FAILED):
         return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
@@ -1777,10 +1777,6 @@ class _CitationsFilter:
         if terminated:
             self._newlines += 1
 
-    @property
-    def in_code(self) -> bool:
-        return self._fence
-
     # What references by source (`_BySource`) does otherwise.
     def rest(self, text: str) -> str:
         """Text of this Pipe behind the model's."""
@@ -1931,10 +1927,6 @@ def _unlinked(text: str) -> str:
     return _LINKED.sub(lambda m: "\\" + m[0], text)
 
 
-def _linked(text: str) -> str:
-    return re.sub(r"\\(?=\[[0-9])", "", text)
-
-
 def _document(cite: str, excerpt: dict[str, Any] | None) -> str:
     """The part of a citation that names its document; the heading and the page follow it behind a comma."""
     named = f"{excerpt.get('doc_id')} {excerpt.get('title')}".strip() if excerpt else ""
@@ -1960,34 +1952,6 @@ def _live_groups(final: dict[str, Any]) -> list[str]:
             reads[name] = (f", {when}" if isinstance(when, str) else "", entry["outcome"] == "truncated")
     return [f"{head}\n" + "\n".join("- " + (_unlinked(name) if "`" in name else f"`{name}`") + when + READ_IN_PART * part
                                     for name, (when, part) in reads.items()) for head, reads in groups.items()]
-
-
-_SECTION = re.compile(
-    rf"(?:^|(?<=\n\n)){re.escape(SECTION_HEADING)}(?:\n\n{re.escape(NONE_CITED)})?((?:\n\n\*\*[^\n]+\*\*(?:\n- [^\n]+)+)+)"
-    rf"(?:\n\n{re.escape(NUMBER_ONLY_MEANS)})?(?=\s*\Z|{re.escape(_READS_OPEN)}|\n\n{re.escape(_COMPACT_FAILED.strip())})")
-
-
-def _with_the_agents_list(text: str) -> str:
-    """An earlier answer with the agent's list of citations in place of the section, which says all that is in it: state of play
-    reads that list. Only a whole section outside code is the Pipe's own; any other text goes as it stands."""
-    if os.environ.get(BY_SOURCE_ENV) != "true":
-        return text
-    before, at = _CitationsFilter(), 0
-    for section in _SECTION.finditer(text):
-        before.feed(text[at:section.start()])
-        at = section.start()
-        if before.in_code:
-            continue
-        cites = []
-        for group in section[1].split("\n\n")[1:]:
-            head, *pages = group.split("\n")
-            if head == NO_SUCH_EXCERPT or head.endswith(READ_LIVE.format(label="")[2:]):
-                break
-            listed = [re.sub(r"^- (?:\[[0-9]+\] )*", "", page) for page in pages if not page.endswith(NUMBER_ONLY)]
-            cites += [_linked(head[2:-2] + ("" if page == NO_PAGE else f", {page}")) for page in listed]
-        agents = _validated_list({"citations": cites}) or ""
-        return text[:at].removesuffix("\n\n") + agents + text[section.end():]
-    return text
 
 
 class _BySource(_CitationsFilter):

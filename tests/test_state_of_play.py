@@ -639,7 +639,9 @@ def test_each_composed_coverage_form(draft, line):
      ("SA22-0000-00 Guide, Ch 2 > X, p. 25 (PDF page 47)",), 0),
     ("A.\n\n```\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6\n```", (), 0),
     ("A.\n\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6\n\nMore prose.", (), 0),
-], ids=["validated-section", "printed-and-pdf-page", "fenced", "not-ending-the-answer"])
+    # The docs Pipe's references by source (docs/agent.md#references-by-source).
+    ("A [1].\n\n### Citations:\n\n**SA22-0000-00 Guide**\n- [1] Ch 2 > X, p. 1-6", (), 0),
+], ids=["validated-section", "printed-and-pdf-page", "fenced", "not-ending-the-answer", "grouped-by-document"])
 def test_only_the_validated_section_is_carried_and_each_line_is_rechecked(answer, carried, dropped):
     draft = state_of_play.plan([ChatMessage(role="user", content="q"),
                                 ChatMessage(role="assistant", content=answer),

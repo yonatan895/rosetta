@@ -2005,11 +2005,11 @@ the agent's streaming `POST /v1/chat` and keeps no state of its own. The only co
 - *Sources.* One for each citation in the checked list, with the excerpts that the prompt really held. An excerpt that was
   supplied and not cited is no source. The label is `source-matched` or `inferred, not grounding`. Nothing becomes a link: a name
   that looks like an address gets `Citation: ` in front.
-- <a id="references-by-source"></a>*References by source* (`OPENWEBUI_REFERENCES_ENABLED`, off). `[#37]` becomes a small number, in
-  order of first appearance. When the answer has ended, a click on it opens that excerpt; after a stop or a failure without excerpts it
+- <a id="references-by-source"></a>*References by source* (`OPENWEBUI_REFERENCES_ENABLED`, off). `[#37]` becomes a small number, by
+  first appearance. When the answer has ended, a click on it opens that excerpt; after a stop or a failure without excerpts it
   stays text. One section, **Citations:**, replaces the two lists: pages by document, then live reads. "number only" marks a page that the
-  model numbered but did not cite; it is no citation. `TBL[1]` is no link. The next request has the agent's list in place of the
-  section, and the small numbers.
+  model numbered but did not cite. `TBL[1]` is no link. An earlier answer goes to the agent as shown, so
+  [state of play](#state-of-play) and the summaries of long chats do not carry its citations.
 - *The chart* of each [call map](#call-charts) stands folded below the sources: how to read it and what is missing, then the picture, which the browser draws without internet. The next request does not carry it.
 - *The complete text* of a [program that the user asked to see](#complete-text) stands folded below the sources, one block each: the head
   first, then the text in a code block that nothing in it can close. It is removed before the chat is sent again.

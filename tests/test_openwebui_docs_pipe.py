@@ -2129,11 +2129,9 @@ def test_a_page_cited_without_a_number_and_live_reads_stand_in_the_one_section(b
         "**z/OS, read live**\n- `SYS1.PARMLIB(IEASYS00)`, 2027-01-02T08:01:00Z\n- `SYS1.LONG`, 2027-01-02T08:02:00Z, in part\n\n"
         "**GitLab, read live**\n- `gitlab_file_read`")
     assert [s["source"]["name"] for s in _sources(events)] == [CITE_B, CITE_A]
-    assert _next_prompt(content) == f"Reissue it.\n\n**Citations:**\n- {CITE_B}\n- {CITE_A}"
     content, _events = run_pipe(FakeAgent(_by_source_frames("It is 250.", [], observations=observations[1:2])))
     assert content == ("It is 250.\n\n### Citations:\n\nNo manual page was cited.\n\n"
                        "**z/OS, read live**\n- `SYS1.PARMLIB(IEASYS00)`, 2027-01-02T08:01:00Z")
-    assert _next_prompt(content) == "It is 250."
 
 
 def test_a_number_without_an_excerpt_never_opens_another_source(by_source):
@@ -2159,45 +2157,34 @@ _LOOK_ALIKES = (_INVENTED, f"\n```\n{_INVENTED}\n```\n", f"\n```{_INVENTED}", "\
                 "\n\n**No excerpt**\n- [1] the model wrote", '\n\n[rosetta-references]: # "9999999 0 "')
 
 
-@pytest.mark.parametrize("asked", [False, True])
-def test_an_earlier_answer_loses_no_word_and_gains_no_citation(monkeypatch, asked):
-    """The agent gets the earlier answer as the reader saw it, with the agent's own list in place of the section, and state of play
-    carries the same citations as with the switch off. Generated texts, also of markers only and with text that looks like the
-    section; what was written with the switch off goes as it stands."""
+def test_an_earlier_answer_goes_to_the_agent_as_it_stands(monkeypatch):
+    """With the switch on and off: what the Pipe wrote, what a reader made of it, and a model's text that looks like the section."""
     import random
 
-    from rosetta.agent import state_of_play
-    from rosetta.ports import ChatMessage
-
-    def carried(prompt: str) -> set[str]:
-        return set(state_of_play._carried_citations([ChatMessage(role="assistant", content=prompt)])[0])
-
-    def words(prompt: str) -> str:
-        """Without markers, which the switch writes otherwise, and without the agent's list of numbers."""
-        prompt = re.sub(r"\n\n\*\*Excerpt numbers in the text\*\*.*(?:\n- \[#.*)+", "", prompt)
-        return re.sub(r"\[[0-9]+: not a supplied excerpt\]|\[[0-9#][^]\n]*\]|[\\ \t]", "", prompt).strip()
-
     dice = random.Random(20270102)
-    converted = 0
-    for round_ in range(400):
+    earlier, sections = [], 0
+    for round_ in range(200):
         parts = dice.choice((_TEXT_PARTS, (*_TEXT_PARTS, *_LOOK_ALIKES), ("[1]", "[4]", " ", "[2, 9]")))
-        text = "".join(dice.choice(parts) for _ in range(dice.randrange(1, 40)))
+        text = "x" + "".join(dice.choice(parts) for _ in range(dice.randrange(1, 40)))
         cites = dice.sample(sorted(set(SUPPLIED_CITES.values())), dice.randrange(0, 4))
-        frames = _by_source_frames(text, cites, asked=asked, size=dice.choice((0, 1, 5)))
-        monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", "false")
-        before, _ = run_pipe(FakeAgent(frames))
-        off = _next_prompt(before or "x")
-        monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", "true")
-        assert _next_prompt(before or "x") == off, (round_, text)
-        content, _ = run_pipe(FakeAgent(frames))
-        on = _next_prompt(content or "x")
-        if on == content:
-            assert "### Citations:" not in content or "```" in text or "~~~" in text, (round_, text)
-            continue
-        converted += 1
-        assert words(on.partition("\n\n**Citations:**")[0]) == words(off.partition("\n\n**Citations:**")[0]), (round_, text)
-        assert carried(on) == carried(off), (round_, text)
-    assert converted > 150
+        monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", dice.choice(("false", "true")))
+        content, _ = run_pipe(FakeAgent(_by_source_frames(text, cites, asked=round_ % 2 == 0, size=dice.choice((0, 1, 5)))))
+        sections += content.count(docs_pipe.SECTION_HEADING)
+        earlier += [text, content]
+    assert sections > 50
+    monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", "true")
+    observations = [{"source": "zos", "tool": "dataset_read", "target": "SYS1.PARMLIB(IEASYS00)", "outcome": "complete"}]
+    line = '\n\n[rosetta-references]: # "{} "'
+    for live in ([], observations):
+        content, _ = run_pipe(FakeAgent(_by_source_frames("[1] and [2] differ [4].", [CITE_A, CITE_A2, CITE_B], observations=live)))
+        body, _, section = content.partition("\n\n### Citations:")
+        earlier += [content, body, body + section, f"{body}\n\n### Sources{section}", content[:-5], f"{content}\n\nMy own note.",
+                    f"{content}\n- Checked by hand on SYSB: the limit is 50, p. 1", body + line.format("9999999 0"),
+                    body + line.format("4 " + "7" * 5000), "Agreed [1] and [2] then [3]."]
+    for switch in ("true", "false"):
+        monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", switch)
+        for text in earlier:
+            assert _next_prompt(text) == text
 
 
 def test_the_place_that_makes_a_reference_is_the_agents():
@@ -2221,20 +2208,6 @@ def test_the_place_that_makes_a_reference_is_the_agents():
     assert seen > 1000
 
 
-def test_only_a_whole_section_of_the_pipe_is_replaced_in_an_earlier_answer(monkeypatch, by_source):
-    content, _events = run_pipe(FakeAgent(_by_source_frames("[1] and [2] differ [4].", [CITE_A])))
-    body, _, section = content.partition("\n\n### Citations:")
-    assert _next_prompt(content) == f"[1] and [2] differ [3].\n\n**Citations:**\n- {CITE_A}"
-    assert _next_prompt(content.replace("differ", "agree")) == f"[1] and [2] agree [3].\n\n**Citations:**\n- {CITE_A}"
-    line = '\n\n[rosetta-references]: # "{} "'
-    for earlier in (body, body + section, f"{body}\n\n### Sources{section}", f"{content}\n\nMy own note.", f"```\n{content}\n```",
-                    "Agreed [1] and [2] then [3].", "Before the switch [#37], [9] and TBL[1].", content[:-20] + "\n",
-                    f"MAXCAD=50, too low.\n\n**SA99 Invented Manual**\n- p. 1{line.format('9999999 0')}", body + line.format("4 " + "7" * 5000)):
-        assert _next_prompt(earlier) == earlier
-    monkeypatch.setenv("RAG_REFERENCES_BY_SOURCE", "false")
-    assert _next_prompt(content) == content
-
-
 def test_a_failed_answers_numbers_lead_to_the_passages_it_had(by_source):
     error = json.loads(format_openai_error("model_timeout", UPSTREAM_TEXT).removeprefix("data: "))
     error["supplied_evidence"] = BY_SOURCE
@@ -2243,7 +2216,6 @@ def test_a_failed_answers_numbers_lead_to_the_passages_it_had(by_source):
     assert content.startswith("Set it [1]. Then [2].\n\n" + ERROR_CASES[3][2])
     assert _links(content, events)[:2] == [("1", OPENED[4]), ("2", OPENED[2])]
     assert {m["label"] for s in _sources(events) for m in s["metadata"]} == {"found by the search, no answer completed"}
-    assert _next_prompt(content) == content
     # The stream was cut, or the error came without the excerpts: nobody can say what a number names.
     for end in ([], [format_openai_error("model_timeout", UPSTREAM_TEXT), format_openai_done()]):
         content, events = run_pipe(FakeAgent([*text, *end]))
@@ -2254,7 +2226,7 @@ def test_the_section_stands_before_the_reference_line(by_source, references_on):
     frames = [f.replace("chatcmpl-x", f"chatcmpl-{RID}") for f in _by_source_frames("Set it [4].", [CITE_A2])]
     content, _events = run_pipe(FakeAgent(frames))
     assert content.endswith(f"- [1] Chapter 3 > TBL\\[1], p. 2-1{REFERENCE}")
-    assert _next_prompt(content) == f"Set it [1].\n\n**Citations:**\n- {CITE_A2}"
+    assert _next_prompt(content) == content.removesuffix(REFERENCE)
 
 
 # --- Real agent round trip ---------------------------------------------------
