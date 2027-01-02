@@ -162,7 +162,7 @@ NOT_SOUGHT: Final[Mapping[What, str]] = MappingProxyType({
 SUMMARY: Final = "What {root} uses, and where each name stands"
 # Of a member that was looked for in several kinds of library (`find`).
 FOUND: Final = "{member} was looked for in these kinds of library: {kinds}. {read} is the first that holds it, and the one that was read."
-FOUND_NONE: Final = "{member} was looked for in these kinds of library and not found: {kinds}."
+FOUND_NONE: Final = "{member} was not found. The kinds of library to look in were: {kinds}."
 FOUND_ALSO: Final = "A member of that name is also there, and was not read: {names}."
 FOUND_UNSURE: Final = "Whether it is there could not be seen: {names}."
 FOUND_LEFT: Final = "Not looked at, because {why}: {names}."
