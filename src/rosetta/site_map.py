@@ -169,6 +169,10 @@ class SiteMap:
                 found.append(exact)
         return tuple(found)
 
+    def leaves_out(self, system: System) -> bool:
+        """Whether a library of this system is in none of its `libraries`, because its name cannot be resolved there."""
+        return any(True for role in self.roles for _ in _unusable(role, system))
+
     def facts_names(self, system: System) -> tuple[tuple[str, str], ...]:
         """(exact member name, what it answers) of the system's facts."""
         library = _exact(self.facts.library, system) if self.facts else ""
@@ -188,11 +192,8 @@ class SiteMap:
         """What is unusable where, for the operator: a place in the file and a system."""
         for system in self.systems:
             for role in self.roles:
-                for index, (name, only) in enumerate(role.libraries, start=1):
-                    if not only or system.name in only:
-                        problem = _problem(name, system)
-                        if problem:
-                            yield f"roles.{role.name}.libraries entry {index} on {system.name}: {problem}"
+                for index, problem in _unusable(role, system):
+                    yield f"roles.{role.name}.libraries entry {index} on {system.name}: {problem}"
             problem = _problem(self.facts.library, system) if self.facts else ""
             if problem:
                 yield f"facts.library on {system.name}: {problem}"
@@ -206,6 +207,13 @@ def _problem(name: str, system: System) -> str:
     if len(exact) > DSN_MAX or _DSN.fullmatch(exact) is None:
         return "with its symbols filled in it is no data set name"
     return ""
+
+
+def _unusable(role: Role, system: System) -> Iterator[tuple[int, str]]:
+    """The role's entries for this system that cannot be used there, by number, and why."""
+    for index, (name, only) in enumerate(role.libraries, start=1):
+        if (not only or system.name in only) and (problem := _problem(name, system)):
+            yield index, problem
 
 
 def _exact(name: str, system: System) -> str:

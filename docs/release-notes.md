@@ -5180,3 +5180,10 @@ Nothing is removed from the extension surface.
 - To turn them on, give `TOOL_RESEARCH_SPLUNK_SMF30` `job_number` and `job_end_value=5`, and `started` and `bad_code_from` if you like. Deploy, and run the site probe. Otherwise you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 A site's own tool can use the site map
+
+- A tool that the site writes can ask for the symbols and libraries of one system with the new read `site_map`, so it can follow a symbol in a shared procedure. The answer says that the operators wrote it.
+- `new` writes the new `GUIDE.md`. Earlier releases refuse a tool that declares this read. Other tools do not change.
+
+Nothing is removed from the extension surface.

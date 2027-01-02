@@ -89,6 +89,7 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.question_limits import ClosedSources
 from rosetta.agent.site_calls import CALLS_MAX as SITE_CALLS_MAX
 from rosetta.agent.site_calls import Loop, NoAnswer, Seen, SiteTools, Used, site_call
+from rosetta.agent.site_data import of_site_map
 from rosetta.agent.site_tool import SiteTool, SiteToolObservation, site_request
 from rosetta.agent.site_tool import forms as site_forms
 from rosetta.agent.source_result import Shortfall, SourceRead, shortfall
@@ -1731,7 +1732,8 @@ async def run_tool_research(
                 check=check, make=make, room=room, left=_left, schemas=gitlab_schemas or {},
                 screened_out=lambda made: gitlab_search_refused(made, settings) is not None or made.tool == "manuals_search" and
                 screen_followup_query(made.key, set(), settings) is not None,
-                together=_together if limits is not None else _in_turn), one.read, one.named)
+                together=_together if limits is not None else _in_turn,
+                site_map=partial(of_site_map, settings.site_map(), systems, said or searched)), one.read, one.named)
             recorded.observed(result)
         if solo:
             notes.ended()

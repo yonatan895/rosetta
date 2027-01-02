@@ -19,7 +19,9 @@ from rosetta.agent.source_result import CUT_FOR, DATA, SourceRead, SourceResult,
 from rosetta.agent.splunk_explore import REFUSED_AFTER_COUNT, REQUEST_REFUSED, ExploreObservation
 from rosetta.agent.splunk_tool import GATEWAY_ROW_CAP_LINE, SplunkObservation
 from rosetta.retrieve.query import SearchHit
+from rosetta.site_map import SiteMap
 from rosetta.site_tools import contract
+from rosetta.zos_systems import ARGUMENT, TurnSystems
 
 _NO_ANSWER: Final = ("timeout", "unauthorized", "upstream_error", "busy", "rate_limited", "upstream_refused", "upstream_unavailable")
 # By source: a code -> why. "timeout" is a source that did not answer in its own time; where the call's time ended, no code comes.
@@ -50,6 +52,11 @@ WHY_OF: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType({
 LOOK_NOT_MADE: Final = (
     "this name was neither given to the tool nor found by one of its reads, and names were refused a short time ago, so it was not looked for")
 
+# Of the site map, where no system comes of it.
+NO_MAP: Final = "this site has no site map"
+NOT_IN_MAP: Final = "the site map has no system of this name"
+NOT_SAID: Final = "the question does not say which system is meant"
+
 
 def no_answer(why: str, told: str = "") -> dict[str, Any]:
     return {"ok": False, "why": why, "whole": False, "told": " ".join(told.split())[:contract.TOLD_MAX]}
@@ -78,6 +85,30 @@ def answer(asked: SourceRead, seen: SourceResult | Sequence[SearchHit], schemas:
     if contract.answer_problem(name, out):
         return no_answer("unavailable")
     return out if len(json.dumps(out, ensure_ascii=False)) <= contract.ANSWER_MAX else no_answer("limit")
+
+
+def of_site_map(whole: SiteMap | None, turn: TurnSystems | None, said: Sequence[str], given: Mapping[str, Any]) -> dict[str, Any]:
+    """What the operator wrote of one system: its symbols, and its libraries by kind in the order of search. Nothing else of the file, such as
+    other names; it is no whole answer where a library is left out because its name cannot be resolved there. `turn`: at a site with a systems file a system is taken, or refused, as for a read of
+    z/OS, and one that the map lacks looks like another user's. Without that file whoever reads z/OS may ask about each system of the map."""
+    name = given.get(ARGUMENT)
+    if turn is not None:
+        turn.wanted = True
+        if (taken := turn.take(given)) is None:
+            return no_answer("refused")
+        name = taken[1]
+    if whole is None:
+        return no_answer("unavailable", NO_MAP)
+    if name is None:
+        meant, _ = whole.meant(said)
+        if len(meant) != 1:
+            return no_answer("not_one", NOT_SAID)
+        name = meant[0].name
+    one = next((one for one in whole.systems if name.upper() in (one.name, *one.other_names)), None)
+    if one is None:
+        return no_answer("not_readable", NOT_IN_MAP)
+    return {"ok": True, "why": "", "told": "", "whole": not whole.leaves_out(one), "system": one.name, "symbols": dict(one.symbols), "rows": [
+        {"kind": role.name, "library": library} for role in whole.roles for library in whole.libraries(role, one)]}
 
 
 def rest_is_behind(asked: SourceRead, seen: SourceResult | Sequence[SearchHit]) -> bool:

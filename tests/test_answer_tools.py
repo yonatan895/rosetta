@@ -1290,6 +1290,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.tools",   # one record for each tool
         "rosetta.agent.site_calls",   # a tool of the site: asks for reads, which come back through this stage's one read
         "rosetta.agent.site_tool", "rosetta.site_tools.contract",   # its request, its result and its text, and their form
+        "rosetta.agent.site_data",   # what the operator's site map says of a system, for a tool of the site (no call of its own)
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
         "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
         "rosetta.agent.elsewhere",   # where a turn looks on when its question names no system: decides, reads nothing
