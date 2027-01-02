@@ -89,7 +89,7 @@ def answer(asked: SourceRead, seen: SourceResult | Sequence[SearchHit], schemas:
 
 def of_site_map(whole: SiteMap | None, turn: TurnSystems | None, said: Sequence[str], given: Mapping[str, Any]) -> dict[str, Any]:
     """What the operator wrote of one system: its symbols, and its libraries by kind in the order of search. Nothing else of the file, such as
-    other names or an entry that cannot be used there. `turn`: at a site with a systems file a system is taken, or refused, as for a read of
+    other names; it is no whole answer where a library is left out because its name cannot be resolved there. `turn`: at a site with a systems file a system is taken, or refused, as for a read of
     z/OS, and one that the map lacks looks like another user's. Without that file whoever reads z/OS may ask about each system of the map."""
     name = given.get(ARGUMENT)
     if turn is not None:
@@ -107,7 +107,7 @@ def of_site_map(whole: SiteMap | None, turn: TurnSystems | None, said: Sequence[
     one = next((one for one in whole.systems if name.upper() in (one.name, *one.other_names)), None)
     if one is None:
         return no_answer("not_readable", NOT_IN_MAP)
-    return {"ok": True, "why": "", "told": "", "whole": True, "system": one.name, "symbols": dict(one.symbols), "rows": [
+    return {"ok": True, "why": "", "told": "", "whole": not whole.leaves_out(one), "system": one.name, "symbols": dict(one.symbols), "rows": [
         {"kind": role.name, "library": library} for role in whole.roles for library in whole.libraries(role, one)]}
 
 

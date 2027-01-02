@@ -310,7 +310,7 @@ def test_a_call_may_ask_for_two_call_maps():
 
 
 def test_looks_into_the_site_map_have_a_bound_of_their_own_beside_the_reads():
-    """Twelve of each fit into a run and into a case, one more does not; and no half of one is held back, for none comes so."""
+    """Twelve of each fit into a run and into a case, one more does not. One may lack a library, so the page shows each with a half held back."""
     reads, symbols = ["site_map", "dataset_read"], {"SYSNAME": "S", "#A@": "0012"}
 
     def tool(looks, others):
@@ -320,12 +320,13 @@ def test_looks_into_the_site_map_have_a_bound_of_their_own_beside_the_reads():
         return files("site_a", code, reads, {}, [{"arguments": {}, "must_hold": [f"[{symbols}]True"], "reads": [
             {"read": name, "arguments": given, "gives": gives[name]} for name, given in asks]}])
     full = tool(12, 12)
-    assert runs.judge(full)["passed"] and [one for texts in runs.when_half_is_held_back(full[1], runs.read(full)).texts.values() for one in texts if "site_map" in one] == []
+    assert runs.judge(full)["passed"]
+    assert sum("site_map of S" in one for texts in runs.when_half_is_held_back(full[1], runs.read(full)).texts.values() for one in texts) == 12
     for looks, others, told in ((13, 0, "a call may make 12 reads of site_map; with these it would be 13"), (1, 13, "a call may make 12 reads; with these it would be 13")):
         assert told in runs.judge(tool(looks, others))["cases"][0]["failed"]
     form = {**FORM, "reads": reads}
     cut = {"read": "site_map", "arguments": {}, "whole": False, "gives": {"system": "S", "symbols": {}, "rows": []}}
-    assert "site_map comes whole or not at all" in _said(form, cases=[{**CASE, "reads": [cut]}])[0]
+    assert _said(form, cases=[{**CASE, "reads": [cut]}]) == []
     wrong = runs.run(b"def run(reads):\n    return reads.site_map('S').why", form, {}, {}, NOW)
     assert wrong["error"]["text"].startswith("site_map takes its arguments by name: reads.site_map(system=...)")
 

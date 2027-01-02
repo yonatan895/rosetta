@@ -207,7 +207,7 @@ class SiteToolObservation(SourceResult):
         return " ".join(filter(None, (
             f"It rests on: {_told(self.rests)}." if self.rests else "It read nothing.",
             PART_MISSING if self.part_missing else "", FROM_MANUALS if MANUALS in tools else "", FROM_MAPS if MAP_TOOL in tools else "",
-            FROM_SITE_MAP if any(one.tool == SITE_MAP and one.whole for one in self.rests) else "")))
+            FROM_SITE_MAP if any(one.tool == SITE_MAP and one.shown for one in self.rests) else "")))
 
     def _frame_facts(self) -> str:
         return f"tool={self.target}"

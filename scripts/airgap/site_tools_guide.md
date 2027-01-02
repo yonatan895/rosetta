@@ -169,7 +169,7 @@ This is where tools go wrong. **Each read** has beside its fields:
   The best passages, so it is never whole. A manual says how things should be, not how this system is.
 <<site_map>>
   What the operators wrote of one system in a file of theirs, **not what the system says,** and it can be old: your text has to say so. `symbols` stand without `&`; `rows` in search order within a `kind`, which is their own word.
-  It asks z/OS for nothing and is none of the <<reads_max>> reads; at most <<looks>> in one call. `unavailable`: this site has no such file. What is not in it is not known, never "none". Where the site has not listed its systems, `system` is any that the file has.
+  It asks z/OS for nothing and is none of the <<reads_max>> reads; at most <<looks>> in one call. `unavailable`: this site has no such file. What is not in it is not known, never "none". Not `whole`: a library is left out, because a symbol of it is not defined there; of which kind is not said. Where the site has not listed its systems, `system` is any that the file has.
   A library of `rows` may be read; a name that you fill in is a guess. For a symbol in a DD take the values of the procedure first (PROC, SET, START), then those of the map, as here. If an `&` is left, say that the name is not known, and do not read it.
     known = its.symbols if (its := reads.site_map(system=system)).ok else {}
     name = re.sub(r"(?<!&)&([A-Z0-9#$@_]+)\.?", lambda found: known.get(found[1], found[0]), dd)

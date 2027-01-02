@@ -215,10 +215,12 @@ class _Call:
             self._texts += rest.names
 
     async def _looked_up(self, given: Mapping[str, Any]) -> tuple[Rest, dict[str, Any]]:
-        """What the site map says of a system. It is counted nowhere but in the contract, and only its libraries are names."""
+        """What the site map says of a system. It is counted nowhere but in the contract. Its libraries are names for the next reads of this call
+        alone: for the planner no source showed them, so its requests still follow the site's order of search."""
         answer = self._loop.site_map(given)
-        state = "whole" if answer["ok"] else f"not read: {answer['told'] or contract.WHY[answer['why']]}"
-        return Rest(SITE_MAP, state, answer["ok"], answer.get("system", ""), tuple(row["library"] for row in answer.get("rows", ()))), answer
+        self._texts += [row["library"] for row in answer.get("rows", ())]
+        state = f"not read: {answer['told'] or contract.WHY[answer['why']]}" if not answer["ok"] else "whole" if answer["whole"] else "in part"
+        return Rest(SITE_MAP, state, answer["whole"], answer.get("system", "")), answer
 
     async def _one(self, name: str, read: SourceRead | str, look: bool, until: float) -> tuple[Rest, dict[str, Any]]:
         """One read and its answer; `read` is a text where it is not made."""

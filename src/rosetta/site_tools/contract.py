@@ -105,7 +105,7 @@ class Read:
     forms: Mapping[str, str] = field(default_factory=dict)
     on_system: bool = True  # it takes `system`
     most: int = READS_MAX  # of one call
-    local: bool = False  # Rosetta has the answer itself and asks no source: it is none of the READS_MAX, and comes whole or not at all
+    local: bool = False  # Rosetta has the answer itself and asks no source: it is none of the READS_MAX
     about: str = ""
     later: tuple[str, ...] = ()  # columns and fields that came after the first release: a recorded read may lack them, a live one not
 
@@ -359,8 +359,6 @@ def answer_problem(name: str, answer: object, recorded: bool = False) -> str:
         return f"{name} without a row is ok: false with why: not_readable, for there is one reply for not found and not permitted"
     if answer["whole"] and (read.never_whole or read.empty_is_cut and not content):
         return f"{name} {'brings the best and never all' if read.never_whole else 'without a row proves nothing'}: write whole: false"
-    if read.local and not answer["whole"]:
-        return f"{name} comes whole or not at all: take whole out"
     if answer["whole"] and answer.get("next") is not None:
         return f"{name} goes on at next: write whole: false"
     for row in content:
