@@ -165,7 +165,7 @@ def new(name: str, project: Path) -> int:
 
 def _shape(kind: str) -> str:
     """What a column holds, in words, from the contract's word for it."""
-    told = {"text": "", "whole": "a whole number", "flag": "True or False"}.get(kind.rstrip("?"))
+    told = {"text": "", "whole": "a whole number", "flag": "True or False", "texts": "a dict of texts"}.get(kind.rstrip("?"))
     if told is None:
         return f" (one of {', '.join(one or 'the empty text' for one in kind.split('|'))})"
     told += " or None" if kind.endswith("?") else ""
@@ -185,7 +185,7 @@ def guide() -> str:
     places = {**{name: read(name, its) for name, its in contract.READS.items()}, "self": SELF, "contract": str(contract.CONTRACT), "prose": contract._PROSE_TOLD,
               "kinds": "\n".join(f"| `{kind}` | {kinds[kind]} |" for kind in contract.ALL_KINDS), "why": "\n".join(f"- `{why}`: {told}" for why, told in contract.WHY.items()),
               "text_max": f"{contract.TEXT_MAX:,}", "reads_max": str(contract.READS_MAX), "cpu": str(contract.CPU_S["run"]), "memory": str(contract.MEMORY_MB),
-              "maps": str(contract.READS["zos_program_map"].most), "modules": ", ".join(contract.MODULES), "codecs": ", ".join(contract.CODECS)}
+              "maps": str(contract.READS["zos_program_map"].most), "looks": str(contract.READS["site_map"].most), "modules": ", ".join(contract.MODULES), "codecs": ", ".join(contract.CODECS)}
     return re.sub(r"<<(\w+)>>", lambda place: places[place[1]], Path(__file__).with_name("site_tools_guide.md").read_text(encoding="utf-8"))
 
 

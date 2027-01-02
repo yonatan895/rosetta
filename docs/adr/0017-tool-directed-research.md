@@ -446,7 +446,8 @@ take names from. A site has naming rules and system symbols; a model applies suc
 - **S26.** Code replaces the symbols; only exact names reach a prompt, the bridge or z/OS. A name with a symbol that the
   system does not define is not used there. A symbolic name in a text that was read is given to the planner as its exact
   name, unless the JCL sets that symbol itself.
-- **S27.** Code picks the entries that the question names; the file is never shown whole. A question that names no
+- **S27.** Code picks the entries that the question names; the file is never shown whole. A tool that the site wrote may ask for the
+  symbols and libraries of one system ([ADR-0036](0036-site-tools.md#the-site-map-as-a-read)). A question that names no
   system is about the one the user named last, else the default, and goes on to the libraries of the others when those of
   that one were tried (2026-12-29). With no default, or when the question seems to name a
   system that the file does not have, no library is placed and the answer asks. Only the user's own messages decide. The answer says of

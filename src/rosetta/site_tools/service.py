@@ -332,7 +332,7 @@ class Runner:
         name, given, now = form["name"], asked.get("arguments"), asked.get("now")
         made: dict[str, Any] = {}
         reads = asked.get("made")
-        if not isinstance(reads, list) or len(reads) > contract.READS_MAX or contract.time_of(now) is None or contract.arguments_problem(form, given):
+        if not isinstance(reads, list) or len(reads) > contract.reads_max(form["reads"]) or contract.time_of(now) is None or contract.arguments_problem(form, given):
             raise Refused(400, "invalid_request")
         for one in reads:
             if (not isinstance(one, dict) or one.get("read") not in form["reads"] or contract.request_problem(one["read"], one.get("arguments"))
@@ -466,8 +466,9 @@ def ask(what: str, body: bytes) -> int:
     done.set()
     if what == "agent":  # in the agent's pod: also which reads its settings offer
         from rosetta.config import Settings
+        from rosetta.tool_names import for_site_tools
         settings = Settings()
-        said = json.dumps({"runner": json.loads(said), "reads": settings.tool_research_tool_names(), "groups": settings.site_tool_groups}).encode()
+        said = json.dumps({"runner": json.loads(said), "reads": for_site_tools(settings.tool_research_tool_names()), "groups": settings.site_tool_groups}).encode()
     sys.stdout.write(said.decode() + "\n")
     return 0
 

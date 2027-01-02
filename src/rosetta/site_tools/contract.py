@@ -105,6 +105,7 @@ class Read:
     forms: Mapping[str, str] = field(default_factory=dict)
     on_system: bool = True  # it takes `system`
     most: int = READS_MAX  # of one call
+    local: bool = False  # Rosetta has the answer itself and asks no source: it is none of the READS_MAX
     about: str = ""
     later: tuple[str, ...] = ()  # columns and fields that came after the first release: a recorded read may lack them, a live one not
 
@@ -153,6 +154,7 @@ READS: Final[Mapping[str, Read]] = {
                         on_system=False, forms={"project": "gitlab_project", "query": "query", "ref": "ref"}),
     "manuals_search": Read(("query",), rows={"document": "text", "page": "text", "heading": "text", "text": "text"}, never_empty=True, never_whole=True,
                            on_system=False, forms={"query": "query"}),
+    "site_map": Read((), rows={"kind": "text", "library": "text"}, others={"system": "text", "symbols": "texts"}, local=True),
 }
 TOLD_MAX: Final = 2000  # characters of `told`
 WHY: Final[Mapping[str, str]] = {
@@ -269,10 +271,15 @@ def request_problem(name: object, given: object) -> str:
     return ""
 
 
+def reads_max(declared: Iterable[str]) -> int:
+    """The most answers that one call of a tool can have, which declares these reads."""
+    return READS_MAX + sum(READS[name].most for name in declared if READS[name].local)
+
+
 def too_many(names: Sequence[str]) -> str:
     """Why a call may not make these reads together, by their names ("": it may)."""
-    if len(names) > READS_MAX:
-        return f"a call may make {READS_MAX} reads; with these it would be {len(names)}"
+    if (asked := sum(not READS[name].local for name in names)) > READS_MAX:
+        return f"a call may make {READS_MAX} reads; with these it would be {asked}"
     return next((f"a call may make {READS[name].most} reads of {name}; with these it would be {names.count(name)}"
                  for name in names if names.count(name) > READS[name].most), "")
 
@@ -295,7 +302,7 @@ def key_of(name: str, given: Mapping[str, Any]) -> str:
 def target_of(name: str, given: Mapping[str, Any]) -> str:
     """The read as a sentence names it."""
     its = [given[key] for key in ("project", "dataset", "pattern", "library", "member", "job", "step", "job_id", "job_name", "template", "form", "source",
-                                  "sources", "path", "file_path", "query") if key in given]
+                                  "sources", "path", "file_path", "query") if key in given] or [given.get("system", "the system of the question")]
     return f"{name} of {' '.join(', '.join(map(str, one)) if isinstance(one, list) else str(one) for one in its)}"
 
 
@@ -314,6 +321,8 @@ def _is(kind: str, value: object) -> bool:
         return isinstance(value, str) and value in kind.split("|")
     if kind.endswith("?") and value is None:
         return True
+    if kind == "texts":
+        return isinstance(value, dict) and all(isinstance(one, str) for pair in value.items() for one in pair)
     return {"text": isinstance(value, str), "whole": type(value) is int, "flag": type(value) is bool}[kind.rstrip("?")]
 
 
@@ -516,6 +525,8 @@ class Form:
         return node is not None and node.text == "true"
 
     def value(self, node: Node, what: str, kind: str) -> Any:
+        if kind == "texts":
+            return {key: self.text(one, key) for key, one in self.fields(node, what, (), free=True).items()}
         other = ", or null" if kind.endswith("?") else ""
         if other and node.kind == "scalar" and node.plain and node.text in ("null", "~", ""):
             return None
@@ -641,7 +652,7 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
             if told:
                 form.say(value.line, f"{name} is {told}")
         reads: dict[str, Any] = {}
-        for one in form.many(case.get("reads"), "reads", 0, READS_MAX):
+        for one in form.many(case.get("reads"), "reads", 0, reads_max(tool["reads"])):
             _recorded(form, one, tool, reads)
         now = form.text(case.get("now"), "now") or "2026-01-01T00:00:00"
         if time_of(now) is None:

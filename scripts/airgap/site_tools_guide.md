@@ -16,8 +16,7 @@ a table, decoding. Write none when the question
 | is asked once | nothing: answer it |
 | needs a source that is not in part 5, or has to write, start or send something | nothing here can do it |
 
-Then delete the folder that `new` made, and give the person the reason. For a template also give the words for the operators: the question, which events, which
-filter, which columns, how far back.
+Then delete the folder that `new` made, and give the person the reason; for a template also the words for the operators: question, events, filter, columns, how far back.
 
 ## 2. The loop
 
@@ -55,8 +54,7 @@ arguments:
   holds, then for which question it is, then for which it is not. Name the kind of thing that it works on ("one report of the payment run"), not
   "data" or "files". Never promise more than the code does, and never write "always", "best" or "any question": then it is called at the wrong time.
 - **reads:** those that the code uses, and no other. A user who may not use one of them is not offered the tool.
-- **arguments:** at most 6, each with `kind` and a `description` of at most 120 characters. All are always given; there is no default. Take only what
-  the user can know. What is the same in each call stands in the code.
+- **arguments:** at most 6, each with `kind` and a `description` of at most 120 characters. All are always given. Take only what the user can know; the rest stands in the code.
 
 | Kind | Value |
 |---|---|
@@ -104,8 +102,7 @@ def run(reads, report):
 - **A run has <<cpu>> s of the processor, 10 s in all and <<memory>> MB.** Over 1 s it is a slow tool and waits longer. Go through the rows once.
 - **Guessed names.** A name that the user gave, or that a read returned, may be read. A name that the code puts together is a guess. After two refused names of a user,
   guessed or not, or six of all users, guesses are `refused` unsent for up to 15 minutes (as shipped). Find names with `member_list`, `uss_list` or `dataset_list`; a `dataset_list` without a row counts as refused too.
-- **Numbers:** `decimal.Decimal`, never `float`. Look at a real line first: `1,234.56`, `1,234.56-` and `1,234.56CR` are amounts, headings and
-  page totals are not. Count the lines that look like a row and cannot be read, and say how many.
+- **Numbers:** `decimal.Decimal`, never `float`. Look at a real line first: `1,234.56-` and `1,234.56CR` are amounts too, headings and page totals are not. Say how many rows could not be read.
 - **The text:** first the answer with its unit, then what it is about, then what is missing. Short: the chat's model reads it. No advice, no headings.
 - **Imports,** no others: <<modules>>.
 - **Codecs:** <<codecs>>.
@@ -117,8 +114,7 @@ This is where tools go wrong. **Each read** has beside its fields:
 - **`whole`:** if `False`, there is more than you got. A sum, a count, a "last" or a "none" is then true of that part only.
 
 - **One read, and the answer needs it:** do nothing. If it failed, touching `rows` or `lines` ends the tool with a right sentence. So does an empty part of a cut read.
-  Once your code has asked `ok` of a failed read, it goes on instead, with empty `rows` and `last` None; so it does with an empty part once it has asked `whole`.
-  Then your code has to write the sentence, in **each** branch.
+  Once your code has asked `ok` of a failed read (then `last` is None) or `whole` of a cut one, it goes on with empty `rows`, and has to write the sentence itself, in **each** branch.
 - **One of several reads:** ask `if not one.ok:` first, and write a line for it: its name, "not read" and `one.why`. Never leave it out silently, and never
   count it as zero, as "no difference" or as "not found". Ask `whole` before `rows` or `lines` too: else an empty part of one cut read ends the call, and the others are lost.
 - **Always ask `whole`** before you say a total, a count, "last", "none" or "no difference". If it is `False`, say so **in the same sentence**: "At least
@@ -171,14 +167,18 @@ This is where tools go wrong. **Each read** has beside its fields:
   While `next` is a number, go on with `start=read.next`.
 <<manuals_search>>
   The best passages, so it is never whole. A manual says how things should be, not how this system is.
+<<site_map>>
+  What the operators wrote of one system in a file of theirs, **not what the system says,** and it can be old: your text has to say so. `symbols` stand without `&`; `rows` in search order within a `kind`, which is their own word.
+  It asks z/OS for nothing and is none of the <<reads_max>> reads; at most <<looks>> in one call. `unavailable`: this site has no such file. What is not in it is not known, never "none". Not `whole`: a library is left out, because a symbol of it is not defined there; of which kind is not said. Where the site has not listed its systems, `system` is any that the file has.
+  A library of `rows` may be read; a name that you fill in is a guess. For a symbol in a DD take the values of the procedure first (PROC, SET, START), then those of the map, as here. If an `&` is left, say that the name is not known, and do not read it.
+    known = its.symbols if (its := reads.site_map(system=system)).ok else {}
+    name = re.sub(r"(?<!&)&([A-Z0-9#$@_]+)\.?", lambda found: known.get(found[1], found[0]), dd)
 
 ## 6. cases.yaml
 
-A case is a question to the tool, what its reads bring, and words that must stand in the text. `check` runs them without the mainframe. A tool with one good case
-is not tested. Write at least these, for the same arguments:
+A case is a question to the tool, what its reads bring, and words that must stand in the text. One good case is not enough. Write at least these, for the same arguments:
 
-1. **The normal one, with a result that you worked out yourself,** not copied from the tool. Put lines in that a wrong program would count: a heading, a total, a
-   negative amount, two results where one is expected. Three rows are enough.
+1. **The normal one, with a result that you worked out yourself,** not copied from the tool. Put in lines that a wrong program would count: a heading, a total, a negative amount, a second result.
 2. **A cut read:** `whole: false` beside `gives`, as `ok` and `why`, never in it; with some rows. `must_hold` has the words that say that a part is missing. `must_not_hold` has the sentence of the whole result.
    Does the tool compare, then cut one of two **equal** things: the text may name no difference.
 3. **A read that failed:** `ok: false`, `why: not_readable`, no `gives`. With one read `must_hold` is `was not read`; of several it is your line on that read.

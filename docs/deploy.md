@@ -2270,6 +2270,9 @@ call, so raise the key by one for each further system. The answer says in which 
 not count against the limit on [refused names](#zos-no-lists) until three members in a row were not given from
 it.
 
+*Your own tools.* A [tool that the site wrote](#site-tools) may ask for the symbols and libraries of a system that its user may
+read, and can put them into its answer ([how](adr/0036-site-tools.md#the-site-map-as-a-read)).
+
 *Daily facts.* With `facts` in the file the model reads the members in which a job of yours stores the replies
 to `D IPLINFO`, `D SYMBOLS` and the like, and the answer says how old the reply is. Rosetta issues no command.
 The z/OS user needs READ to that library.

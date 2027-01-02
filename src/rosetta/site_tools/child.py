@@ -141,7 +141,7 @@ class Reads:
     def __getattr__(self, name: str) -> Any:
         def read(*unnamed: Any, **given: Any) -> Answer:
             if unnamed:
-                first = next(iter((*contract.READS[name].must, *contract.READS[name].one_of)), "") if name in contract.READS else "argument"
+                first = next(iter((*contract.READS[name].must, *contract.READS[name].optional)), "") if name in contract.READS else "argument"
                 raise WrongUse(f"{name} takes its arguments by name: reads.{name}({first}=...)")
             return self.several([(name, given)])[0]
         return read
