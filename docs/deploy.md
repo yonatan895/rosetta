@@ -2265,7 +2265,7 @@ products and kinds and what people call them. Each pair becomes a kind of librar
 exception of the same name wins. A library that a system does not have is an ordinary miss. It permits nothing either, and
 an earlier release refuses a file with `naming`: take it out before you go back.
 
-*What users see.* They need no full name: "the automation exec CHKSTC on SYSB" is enough, in any language, and "what does
+*What users see.* They need no full name: "the automation exec CHKSTC on SYSB" can be enough, in any language, and "what does
 CHKSTC do on SYSB" has the model choose where to look. The answer names the library. They may write the kind of library alone. A full name is read as written, but the library that
 a manual names (`SYS1.<KIND>`, or your `manual_names`) is replaced by yours, and the answer says so. The system
 is the one named, else the last one named in the chat, else your `default_system`, else the answer asks; the
