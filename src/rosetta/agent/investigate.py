@@ -663,6 +663,7 @@ class _Round:
         if self.start.wishes:
             sections.append(texts.ASK_WISHES.format(text=_neutralize(self.start.wishes)))
         sections.append(site_map)
+        sections.append(guide.kinds_section() if guide is not None and any(tool in DATASET_TOOLS for tool in offered) else "")
         if offered:
             sections.append("\n".join([texts.ASK_TOOLS, *(self._tool_line(tool, short) for tool in offered)]))
             sections.append(FOLLOW_OFFER if self.may_follow and FOLLOW_TOOL in offered else "")

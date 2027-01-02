@@ -1322,13 +1322,14 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     awaited = [ast.unparse(n.value.func) for n in ast.walk(tree)
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
     assert sorted(awaited) == [
+        "_find",        # a step of one member that is looked for in several kinds of library
         "_follow",      # a step of one read with the members it uses...
         "_follow",      # ...and once more on the system that has it, when the question names none
         "_look_on", "_look_on", "_look_on",   # what step 0, such a step or any other did not find, on the other systems
         "_make",        # a step of one read
         "_make",        # a read that a tool of the site asks for
         "_plan", "_plan",
-        "_read_one",    # ...each member one ordinary read
+        "_read_one", "_read_one",    # ...each member one ordinary read, as is each look for one in several kinds
         "_retry_cap",
         "_site_one",    # a draft of the site's tools: the one call, in the place of all planning
         "_together", "_together",   # a step of several, and the looks on the other systems
@@ -1338,9 +1339,10 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
-        "follow_there",  # decides the names; its reads come back through the one read above
+        "find", "follow_there",  # decide the names; their reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
+        "on", "on",     # the look for one member, on the first system and on each other one
         "read",         # in `read_once`, which an investigation reads through too...
         "read_once",    # ...and this stage's one read
         "search",

@@ -374,7 +374,11 @@ _BY_DEFAULT = "z/OS was read on SYSA: the site's default, because the question n
     # What a text read on one system names is that system's, and is looked for there alone.
     ([{"dataset": _JOB}, {"dataset": "PAY.NIGHT.PARM"}], [f"SYST:{_JOB}"], [f"SYSA:{_JOB}", f"SYST:{_JOB}", "SYST:PAY.NIGHT.PARM"],
      f"{_BY_DEFAULT} It was also read on SYST."),
-], ids=["elsewhere", "first-named", "nowhere", "on-the-first", "right-one-named", "kind", "kind-not-yet", "members", "empty-list", "named-by-a-text"])
+    # Several kinds: those of each system, one system after the other.
+    ([{"dataset": "JCLLIB|LINKLIB(PAY1)"}], ["SYST:BATCH.TEST.JCLLIB(PAY1*)", "SYST:BATCH.TEST.JCLLIB(PAY1)"],
+     ["SYSA:BATCH.PROD.JCLLIB(PAY1*)", "SYSA:OPS.RESA01.LINKLIB(PAY1*)", "SYST:BATCH.TEST.JCLLIB(PAY1*)", "SYST:BATCH.TEST.JCLLIB(PAY1)",
+      "SYST:OPS.REST01.LINKLIB(PAY1*)"], f"{_BY_DEFAULT} It was also read on SYST."),
+], ids=["elsewhere", "first-named", "nowhere", "on-the-first", "right-one-named", "kind", "kind-not-yet", "members", "empty-list", "named-by-a-text", "kinds"])
 def test_what_a_system_that_nobody_named_does_not_have_is_looked_for_on_the_others(asks, there, sent, closing):
     text = "//NIGHT1 JOB 1\n//PARM DD DSN=PAY.NIGHT.PARM,DISP=SHR"
     made, ledger, prompts = _research(f"What is in {_JOB}, jcllib PAY1 and parmlib PROG07?", *asks, there=dict.fromkeys(there, text),

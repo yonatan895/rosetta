@@ -84,7 +84,7 @@
           "minimum": 1,
           "maximum": 40,
           "default": 6,
-          "description": "Kinds of library of the site map that the model is shown for one question."
+          "description": "Kinds of library of the site map whose library names the model is shown for one question."
         },
         "max_systems": {
           "type": "integer",

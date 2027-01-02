@@ -12,6 +12,8 @@ rules. It imports nothing of the package for that reason; tests pin its grammar 
 Names stand as the site writes them, with system symbols. A period ends a symbol, so a symbol
 that fills a qualifier is followed by two (`SYSA.&SYSNAME..PARMLIB`). Substrings of a symbol are
 refused, not guessed. A symbol a system does not define makes the name unusable on that system.
+Under `naming` a site writes a pattern once, with its products and its kinds of library; `load` makes a
+role of each pair, so nothing behind it knows of patterns.
 A refusal names the place in the file, never a value."""
 
 from __future__ import annotations
@@ -20,11 +22,11 @@ import json
 import re
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 MAX_BYTES = 32768
-SYSTEMS_MAX, ROLES_MAX, LIBRARIES_MAX, FACTS_MAX, CONVENTIONS_MAX = 32, 40, 12, 12, 10
+SYSTEMS_MAX, ROLES_MAX, LIBRARIES_MAX, FACTS_MAX, CONVENTIONS_MAX, NAMING_MAX = 32, 40, 12, 12, 10, 8
 LINE_MAX = 160
 DSN_MAX = 44
 
@@ -40,6 +42,8 @@ _PATTERN = re.compile(r"(?=.{3,8}$)[A-Z#$@][A-Z0-9#$@]{2,}x*")
 _ROLE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,31}")
 _LINE = re.compile(r"[^<>`]+")
 _WORDS = re.compile(r"[A-Z0-9#$@]+")
+_PART = re.compile(rf"{QUALIFIER}(?:\.{QUALIFIER})*")
+_SLOT = re.compile("<([a-z]*)>")
 
 
 class Refused(ValueError):
@@ -84,9 +88,22 @@ class Role:
     libraries: tuple[tuple[str, tuple[str, ...]], ...]
     manual_names: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()  # of a kind of load library: the kinds that hold the sources of its programs
+    # Of a role that `naming` makes of a product and a kind: the names of each, either of which may stand first.
+    pair: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+    made: bool = False  # by `naming`
+
+    def names(self) -> frozenset[str]:
+        """Every name it may be asked for by, in upper case."""
+        products, kinds = self.pair
+        return frozenset(name.upper() for name in (self.name, *self.other_names, *(
+            name for product in products for kind in kinds for name in (f"{product} {kind}", f"{kind} {product}"))))
 
     def called(self, word: str) -> bool:
-        return word.upper() in {name.upper() for name in (self.name, *self.other_names)}
+        return word.upper() in self.names()
+
+    def place(self) -> str:
+        """Where the file gives its libraries."""
+        return f"naming, kind {self.name}," if self.made else f"roles.{self.name}.libraries"
 
     def example(self, library: str) -> bool:
         """Whether `library` is what a manual calls this kind: SYS1.<KIND>, or a `manual_names` entry."""
@@ -100,11 +117,14 @@ class Role:
                    for pattern in self.members)
 
     def fits(self, texts: Sequence[str]) -> bool:
-        """Whether a text names the role, by one of its words or by a member of its kind. A word
-        in lower case with neither a digit nor a closing `xx` is no member name (loaded, LOADxx)."""
+        """Whether a text names the role, by one of its words, by its product and its kind in any order, or by a
+        member of its kind. A word in lower case with neither a digit nor a closing `xx` is no member name
+        (loaded, LOADxx)."""
         spaced = [f" {' '.join(_WORDS.findall(text.upper()))} " for text in texts]
-        named = [f" {' '.join(_WORDS.findall(name.upper()))} " for name in (self.name, *self.other_names)]
-        return any(name in text for name in named for text in spaced) or any(
+
+        def said(names: Sequence[str], text: str) -> bool:
+            return any(f" {' '.join(_WORDS.findall(name.upper()))} " in text for name in names)
+        return any(said((self.name, *self.other_names), text) or all(said(names, text) for names in self.pair) for text in spaced) or any(
             self.holds(word.upper()) and (word.isupper() or word.endswith("xx") or re.search("[0-9]", word))
             for text in texts for word in re.findall(r"[A-Za-z0-9#$@]+", text))
 
@@ -193,7 +213,7 @@ class SiteMap:
         for system in self.systems:
             for role in self.roles:
                 for index, problem in _unusable(role, system):
-                    yield f"roles.{role.name}.libraries entry {index} on {system.name}: {problem}"
+                    yield f"{role.place()} entry {index} on {system.name}: {problem}"
             problem = _problem(self.facts.library, system) if self.facts else ""
             if problem:
                 yield f"facts.library on {system.name}: {problem}"
@@ -293,42 +313,131 @@ def _systems(value: Any) -> tuple[System, ...]:
     return tuple(systems)
 
 
-def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
-    says = "1 to 32 letters, digits, blanks, - or _, starting with a letter"
+_NAME_SAYS = "1 to 32 letters, digits, blanks, - or _, starting with a letter"
+
+
+def _other_names(body: Mapping[str, Any], where: str) -> tuple[str, ...]:
+    return tuple(_text(one, f"{where}.other_names", _ROLE, _NAME_SAYS) for one in (
+        _list(body["other_names"], f"{where}.other_names", 8) if "other_names" in body else ()))
+
+
+def _members(body: Mapping[str, Any], where: str) -> tuple[str, ...]:
+    return tuple(_text(one, f"{where}.members", _PATTERN,
+                       "a member name of 3 to 8 characters, from the fourth on x for any character") for one in (
+        _list(body["members"], f"{where}.members", 60) if "members" in body else ()))
+
+
+def _libraries(body: Mapping[str, Any], where: str, systems: Sequence[System],
+               filled: Callable[[str, str], str] = lambda name, _: name) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """The libraries in their order, each with the systems it is for; `filled` fills in a pattern."""
+    libraries: list[tuple[str, tuple[str, ...]]] = []
+    for index, entry in enumerate(_list(body["libraries"], f"{where}.libraries", LIBRARIES_MAX), start=1):
+        place = f"{where}.libraries entry {index}"
+        only: tuple[str, ...] = ()
+        if isinstance(entry, dict):
+            _mapping(entry, place, ("name", "systems"), ("name", "systems"))
+            only = _system_list(entry["systems"], f"{place}.systems", systems)
+            entry = entry["name"]
+        libraries.append((_library(filled(entry, place) if isinstance(entry, str) else entry, place), only))
+    return tuple(libraries)
+
+
+def _roles(value: Any, systems: Sequence[System], made: Sequence[Role] = ()) -> tuple[Role, ...]:
+    """The roles of the file, then those that `naming` `made`. One written here stands in the place of one of these of
+    the same name, and takes from it only the words that it leaves out."""
     if len(_mapping(value, "roles")) > ROLES_MAX:
         raise Refused(f"roles may hold at most {ROLES_MAX}")
     roles: list[Role] = []
     taken: set[str] = set()
+    left = list(made)
     for name, given in value.items():
-        _text(name, "each key of roles", _ROLE, says)
+        _text(name, "each key of roles", _ROLE, _NAME_SAYS)
         where = f"roles.{name}"
         body = _mapping(given, where, ("other_names", "purpose", "members", "libraries", "manual_names", "sources"), ("libraries",))
-        others = tuple(_text(one, f"{where}.other_names", _ROLE, says) for one in (
-            _list(body["other_names"], f"{where}.other_names", 8) if "other_names" in body else ()))
+        others = _other_names(body, where)
         called = {one.upper() for one in (name, *others)}
         if called & taken:
             raise Refused(f"{where} has a name another role has")
         taken |= called
-        libraries: list[tuple[str, tuple[str, ...]]] = []
-        for index, entry in enumerate(_list(body["libraries"], f"{where}.libraries", LIBRARIES_MAX), start=1):
-            place = f"{where}.libraries entry {index}"
-            only: tuple[str, ...] = ()
-            if isinstance(entry, dict):
-                _mapping(entry, place, ("name", "systems"), ("name", "systems"))
-                only = _system_list(entry["systems"], f"{place}.systems", systems)
-                entry = entry["name"]
-            libraries.append((_library(entry, place), only))
-        members = tuple(_text(one, f"{where}.members", _PATTERN,
-                              "a member name of 3 to 8 characters, from the fourth on x for any character") for one in (
-            _list(body["members"], f"{where}.members", 60) if "members" in body else ()))
+        libraries = _libraries(body, where, systems)
+        members = _members(body, where)
         manuals = tuple(_text(one, f"{where}.manual_names", _DSN, "a library name in upper case, without a symbol") for one in (
             _list(body["manual_names"], f"{where}.manual_names", LIBRARIES_MAX) if "manual_names" in body else ()))
         purpose = _line(body["purpose"], f"{where}.purpose") if "purpose" in body else ""
         sources = tuple(_list(body["sources"], f"{where}.sources", 8)) if "sources" in body else ()
-        if not set(map(str, sources)) <= set(value):
+        if not set(map(str, sources)) <= {*value, *(one.name for one in made)}:
             raise Refused(f"{where}.sources names a role the file does not have")
-        roles.append(Role(name, others, purpose, members, tuple(libraries), manuals, sources))
-    return tuple(roles)
+        role = Role(name, others, purpose, members, libraries, manuals, sources)
+        for one in made:
+            if name.upper() == one.name.upper() or one.pair[0] and one.called(name):
+                left.remove(one)
+                role = replace(role, other_names=others or one.other_names, purpose=purpose or one.purpose,
+                               members=members or one.members, pair=one.pair)
+        roles.append(role)
+    return (*roles, *left)
+
+
+def _naming_words(value: Any, where: str, known: Sequence[str]) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """Of the products or the kinds of a pattern: (place, name, what is written of it)."""
+    for name, given in _mapping(value, where).items():
+        _text(name, f"each key of {where}", _ROLE, _NAME_SAYS)
+        yield f"{where}.{name}", name, _mapping(given, f"{where}.{name}", ("qualifier", "other_names", *known)) if given else {}
+
+
+def _qualifier(body: Mapping[str, Any], where: str, name: str) -> str:
+    """What stands in the library's name for a product or a kind: its `qualifier`, else its name in upper case."""
+    return _text(body.get("qualifier", name.upper()), f"{where}.qualifier", _PART,
+                 "one or more qualifiers in upper case, and it is needed where the name itself is none")
+
+
+def _naming(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
+    """The roles that the patterns make: one for each product with each of its kinds, or for each kind of a
+    pattern without products."""
+    made: list[Role] = []
+    for index, entry in enumerate(_list(value, "naming", NAMING_MAX), start=1):
+        where = f"naming entry {index}"
+        body = _mapping(entry, where, ("libraries", "products", "kinds"), ("libraries", "kinds"))
+        kinds = list(_naming_words(body["kinds"], f"{where}.kinds", ("purpose", "members")))
+        products = list(_naming_words(body["products"], f"{where}.products", ("kinds",))) if "products" in body else [("", "", {})]
+        slots = ("product", "kind") if "products" in body else ("kind",)
+        written = json.dumps(body["libraries"])
+        if not {f"<{slot}>" for slot in slots} <= set(re.findall("<[^<>]*>", written)):
+            raise Refused(f"{where}.libraries must hold {' and '.join(f'<{slot}>' for slot in slots)}")
+        for at, product, of_product in products:
+            only = _list(of_product["kinds"], f"{at}.kinds", ROLES_MAX) if "kinds" in of_product else [name for _, name, _ in kinds]
+            if not set(map(str, only)) <= {name for _, name, _ in kinds}:
+                raise Refused(f"{at}.kinds names a kind that {where}.kinds does not have")
+            for place, kind, of_kind in kinds:
+                if kind not in only:
+                    continue
+                parts = {**({"product": _qualifier(of_product, at, product)} if product else {}), "kind": _qualifier(of_kind, place, kind)}
+
+                def filled(name: str, where: str, parts: Mapping[str, str] = parts) -> str:
+                    if not set(_SLOT.findall(name)) <= set(parts):
+                        raise Refused(f"{where} takes only {' and '.join(f'<{slot}>' for slot in parts)} between < and >")
+                    return _SLOT.sub(lambda match: parts[match.group(1)], name)
+
+                others = _other_names(of_kind, place)
+                made.append(Role(
+                    _text(f"{product} {kind}".strip(), f"{at or place} with its kind", _ROLE, _NAME_SAYS), () if product else others,
+                    _line(of_kind["purpose"], f"{place}.purpose") if "purpose" in of_kind else "", _members(of_kind, place),
+                    _libraries(body, where, systems, filled),
+                    pair=((product, *_other_names(of_product, at)), (kind, *others)) if product else ((), ()), made=True))
+    return tuple(made)
+
+
+def _all_roles(top: Mapping[str, Any], systems: Sequence[System]) -> tuple[Role, ...]:
+    if "naming" not in top:
+        return _roles(top["roles"], systems)
+    made = _naming(top["naming"], systems)
+    roles = _roles(top["roles"], systems, made) if "roles" in top else made
+    if len(roles) > ROLES_MAX:
+        raise Refused(f"roles and naming make more than {ROLES_MAX} kinds of library together: give each product only the kinds it has")
+    taken: dict[str, Role] = {}
+    for role in roles:
+        if any(taken.setdefault(name, role) is not role for name in role.names()):
+            raise Refused(f"{role.place()} has a name another role has")
+    return roles
 
 
 def _facts(value: Any) -> Facts:
@@ -344,14 +453,14 @@ def _facts(value: Any) -> Facts:
 
 def load(data: Any) -> SiteMap:
     """The map from its plain data (text, lists and mappings), or `Refused`."""
-    top = _mapping(data, "the file", ("systems", "default_system", "roles", "facts", "conventions"),
-                   ("systems", "roles"))
+    top = _mapping(data, "the file", ("systems", "default_system", "roles", "naming", "facts", "conventions"),
+                   ("systems",) if isinstance(data, dict) and "naming" in data else ("systems", "roles"))
     systems = _systems(top["systems"])
     default = top.get("default_system", "")
     if default and str(default) not in {one.name for one in systems}:
         raise Refused("default_system names a system the file does not have")
     return SiteMap(
-        systems, _roles(top["roles"], systems), default, _facts(top["facts"]) if "facts" in top else None,
+        systems, _all_roles(top, systems), default, _facts(top["facts"]) if "facts" in top else None,
         tuple(_line(one, "conventions") for one in (
             _list(top["conventions"], "conventions", CONVENTIONS_MAX) if "conventions" in top else ())))
 

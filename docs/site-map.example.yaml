@@ -49,6 +49,22 @@ roles:
       - {name: BATCH.PROD.JCLLIB, systems: [SYSA, SYSB]}
       - {name: BATCH.TEST.JCLLIB, systems: [SYST]}
 
+# Libraries that follow one pattern need not be listed: write the pattern once, with the products and kinds that fill it.
+# Each product gets a kind of library with each of its `kinds` (left out: all), here "autopilot exec", which users and the
+# model may also call by any other name of the two, in any order. `qualifier` is what stands in the library's name; left
+# out, it is the name in upper case. An exception goes under `roles` with the same name, such as "autopilot rules", and wins.
+# All kinds together: 40 at most. Take the # away to use it.
+# naming:
+#   - libraries:
+#       - TOOLS.&SYSNAME..<product>.<kind>
+#       - {name: TOOLS.SHARED.<product>.<kind>, systems: [SYSA, SYSB]}
+#     products:
+#       autopilot: {qualifier: AUTO, other_names: [automation]}
+#       monitor: {qualifier: WATCH, kinds: [exec]}
+#     kinds:
+#       exec: {qualifier: REXX, other_names: [rexx, clist], purpose: REXX programs}
+#       rules: {purpose: what it does on a message}
+
 # Replies to commands that a site job writes, one member per command. The first line of each gives the
 # system, the command and the time with its offset from UTC, so that the answer can say how old it is:
 #   SYSA D IPLINFO 2026-12-23T06:00+02:00

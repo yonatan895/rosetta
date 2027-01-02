@@ -435,7 +435,7 @@ manuals name, was told only that the read was refused, and could not recover.
   names; under S28 code may choose another library for it. An example in one of the agent's own texts never counts as a
   named data set.
 
-#### The site map (S25 to S30)
+#### The site map (S25 to S30, S60)
 
 `SITE_MAP_FILE` (none; needs the key above; 2026-12-23). Where the security product alone decides, there are no lists to
 take names from. A site has naming rules and system symbols; a model applies such rules unreliably, and code does not.
@@ -446,7 +446,7 @@ take names from. A site has naming rules and system symbols; a model applies suc
 - **S26.** Code replaces the symbols; only exact names reach a prompt, the bridge or z/OS. A name with a symbol that the
   system does not define is not used there. A symbolic name in a text that was read is given to the planner as its exact
   name, unless the JCL sets that symbol itself.
-- **S27.** Code picks the entries that the question names; the file is never shown whole. A tool that the site wrote may ask for the
+- **S27.** Code picks the entries that the question names; the file is never shown whole. Of all others the planner sees the kind of library, not its name (S60). A tool that the site wrote may ask for the
   symbols and libraries of one system ([ADR-0036](0036-site-tools.md#the-site-map-as-a-read)). A question that names no
   system is about the one the user named last, else the default, and goes on to the libraries of the others when those of
   that one were tried (2026-12-29). With no default, or when the question seems to name a
@@ -455,11 +455,19 @@ take names from. A site has naming rules and system symbols; a model applies suc
 - **S28.** The planner may name a kind of library in place of a data set, and code puts in the site's first library not
   yet tried. The same happens to a manual's own library name that neither the user nor a read gave. The answer states a
   replaced name. A full name in the question is read as asked.
-- **S29.** After a miss the planner is given the next library of the order, one name only; after the last one, in a question
+- **S29.** After a miss the planner is given the next library of the order, one name only (S60 has the one exception); after the last one, in a question
   that names no system, the first one of the next system. Every exact name of the map on the turn's systems counts as named;
   nothing else is loosened.
 - **S30.** The answer gets the entries as the site's convention, never as a citation. A stored command reply comes with
   its age, or with the statement that its age is not known.
+- **S60** (proposed 2027-01-02). The user need not give a library's full name.
+  - Each planning prompt that offers a data set read lists every kind of library. The model chooses the kind, code makes the
+    name, and the answer states the choice. A kind that the file does not have is refused unsent.
+  - For a member without a kind the model may name several kinds in one request. Code looks in them in that order, one system
+    after the other, by member lists first: one z/OS call, at most 12 reads, ended by two names that were refused or not found.
+    The first member found is read; others of that name are stated and not read. Two kinds without a member are asked back.
+  - The file may give a pattern with products and kinds. Loading makes the kinds of it, so it opens no name that a list of the
+    same libraries would not.
 
 A manual's default library is no longer tried first, so a search through three libraries makes at most three refused
 names, below the bridge's four for one person.

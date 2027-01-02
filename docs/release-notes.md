@@ -5194,3 +5194,11 @@ Nothing is removed from the extension surface.
 - Off by default: answers look as before, and you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2027-01-02 Ask for a member without the full name of its library
+
+- With a [site map](deploy.md#site-map) the model knows every kind of library you have, so "the automation exec CHKSTC on SYSB" finds it. The answer names the library.
+- Under `naming` you can write [a pattern](deploy.md#site-map-naming) instead of each library. Optional: your file works as it is.
+- Before you go back to an earlier release, take `naming` out.
+
+Nothing is removed from the extension surface.

@@ -2926,7 +2926,8 @@ def test_the_agent_is_given_the_bridges_lists_only_with_the_guidance_key(zos_cha
     from rosetta.config import Settings
 
     lists = {"libraryAllowlist": ["SYSA.TEST.PARMLIB", "TEAM.A$B.JCL"], "datasetAllowlist": list(ZOS_ALLOWLIST)}
-    site_map = json.dumps({"systems": {"SYSA": {"symbols": {"S$": "A$"}}}, "roles": {"jcl": {"libraries": ["T.&S$..JCL"]}}})
+    site_map = json.dumps({"systems": {"SYSA": {"symbols": {"S$": "A$"}}}, "roles": {"jcl": {"libraries": ["T.&S$..JCL"]}},
+                           "naming": [{"libraries": ["T.&S$..<kind>"], "kinds": {"exec": ""}}]})
     names = ("TOOL_RESEARCH_LISTED_LIBRARIES", "TOOL_RESEARCH_LISTED_DATASETS")
     for guided in (False, True):
         values = _tools_values(None, lists)

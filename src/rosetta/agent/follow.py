@@ -54,7 +54,7 @@ from rosetta.agent.member_references import (
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import SourceRead, SourceResult
 from rosetta.site_map import SiteMap, System
-from rosetta.zos_names import exact_dataset_name, on_system, split_system
+from rosetta.zos_names import bare, exact_dataset_name, on_system, split_system
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,12 @@ NOT_SOUGHT: Final[Mapping[What, str]] = MappingProxyType({
     "skeleton": "It is an ISPF skeleton, from which JCL is made, so it was not searched for members it uses.",
     "other": "It was not searched for members it uses: only JCL, LOADxx, IEASYSxx and REXX are."})
 SUMMARY: Final = "What {root} uses, and where each name stands"
+# Of a member that was looked for in several kinds of library (`find`).
+FOUND: Final = "{member} was looked for in these kinds of library: {kinds}. {read} is the first that holds it, and the one that was read."
+FOUND_NONE: Final = "{member} was looked for in these kinds of library and not found: {kinds}."
+FOUND_ALSO: Final = "A member of that name is also there, and was not read: {names}."
+FOUND_UNSURE: Final = "Whether it is there could not be seen: {names}."
+FOUND_LEFT: Final = "Not looked at, because {why}: {names}."
 # After an error in the following: the one line of the reader, and of the prompts.
 UNFOLLOWED: Final = "Read {root}. The names in it were not followed, because of an error in this service."
 UNFOLLOWED_RULE: Final = "Say so, and never state what a name in it holds unless its text is given here."
@@ -645,6 +651,61 @@ class _Walk:
               *([ALSO_ASKED.format(names=_some(asked[1:]))] if asked[1:] else []), *([OPEN_END] if one.open_end else []))
         return None
 
+    def holds(self, library: str, member: str, read: bool) -> _Asking[bool | Stop | None]:
+        """Whether a library holds a member; None when that cannot be known. With "read" its text is read, else only the
+        list of the members is asked for."""
+        target = f"{library}({member})"
+        one = Reference("", target, "", 0, member, (library,))
+        known = self.seen.get(target)
+        if known is not None and known.has_content:
+            return True
+        said = self.listed(library, member)
+        if said is None and known is None and self.list_first and library not in self.closed:
+            no_list = yield from self.list_of(_named(library, member, listed=True), one, 2)
+            if isinstance(no_list, str):
+                return no_list
+            if no_list is not None and no_list.code != "denied":  # a name of the bridge's other list may still be read
+                self.closed.add(library)
+            said = self.listed(library, member)
+        if said is False or not read or library in self.closed:
+            return said
+        answer = known or (yield from self.ask(_named(library, member), one, 2))
+        if isinstance(answer, str):
+            return answer
+        self.seen[target] = answer
+        if answer.has_content:
+            return True
+        return False if said is None and (answer.code == "not_found" or answer.code in NAME_REFUSED and library in self.readable) else None
+
+    def find(self, member: str, groups: Sequence[Sequence[Sequence[str]]]) -> _Asking[Found]:
+        """Look for a member in the kinds of library of one system after the other ("groups"), each kind in its search
+        order, and read the first that holds it. Of that system's other kinds it is then only asked whether they hold it
+        too; of a kind that does nothing more is asked."""
+        found = ""
+        also: list[str] = []
+        without: list[str] = []
+        unsure: list[str] = []
+        left: list[str] = []
+        for group in groups if member else ():
+            for libraries in group:
+                for target, library in ((f"{one}({member})", one) for one in libraries):
+                    if target in (found, *also):
+                        break
+                    if target in (*without, *unsure, *left):
+                        continue
+                    there = self.stop if self.stop != "finished" else (yield from self.holds(library, member, not found))
+                    if isinstance(there, str):
+                        self.stop = there
+                        left.append(target)
+                    elif not there:
+                        (unsure if there is None else without).append(target)
+                    else:
+                        found, also = found or target, [*also, target] if found else also
+                        break
+            if found:
+                break
+        return Found(member, (), found, tuple(also), tuple(without), tuple(unsure), tuple(left), self.stop)
+
     def remember(self, held: Sequence[ZosObservation]) -> None:
         """The z/OS calls the turn made before this one."""
         # The answers with a text first: a name refused in a library that can be read is only missing.
@@ -725,6 +786,37 @@ class _Walk:
         except TooMuch:
             self.stop = "too_much"
             self.queue.clear()
+
+
+@dataclass(frozen=True)
+class Found:
+    """What the look for one member in several kinds of library gave: the name that was read ("": none), those of other
+    kinds that hold the member too and were not read, the names that do not hold it, those of which nothing is known
+    and those that were not looked at, with the reason."""
+
+    member: str
+    kinds: tuple[str, ...] = ()
+    read: str = ""
+    also: tuple[str, ...] = ()
+    without: tuple[str, ...] = ()
+    unsure: tuple[str, ...] = ()
+    left: tuple[str, ...] = ()
+    stop: Stop = "finished"
+    observations: tuple[ZosObservation, ...] = ()
+
+    def then(self, further: Found) -> Found:
+        """This look, which read nothing, together with the same one on another system."""
+        return replace(
+            further, without=(*self.without, *further.without), unsure=(*self.unsure, *further.unsure), left=(*self.left, *further.left),
+            stop=further.stop if self.stop == "finished" else self.stop, observations=(*self.observations, *further.observations))
+
+    def text(self) -> str:
+        """What the reader and the prompts are told."""
+        return " ".join([
+            (FOUND if self.read else FOUND_NONE).format(member=self.member, kinds=_some(self.kinds), read=self.read),
+            *([FOUND_ALSO.format(names=_some(self.also))] if self.also else []),
+            *([FOUND_UNSURE.format(names=_some(self.unsure))] if self.unsure else []),
+            *([FOUND_LEFT.format(names=_some(self.left), why=STOPS.get(self.stop, ""))] if self.left else [])])
 
 
 def _steps(walk: _Walk, root: str, held: Sequence[ZosObservation], site: Callable[[], Site]) -> _Asking[None]:
@@ -814,6 +906,34 @@ async def follow_there(
         return await follow(name, read_one, held=held, on_read=on_read, **options)
     return (await follow(name, there, held=[bare(one) for one in held if split_system(one.target)[0] == system],
                          on_read=told, **options)).on(system)
+
+
+async def find(
+    member: str, groups: Sequence[Sequence[Sequence[str]]], read_one: Callable[[SourceRead], Awaitable[ZosObservation]], *,
+    kinds: Sequence[str] = (), system: str = "", held: Sequence[ZosObservation] = (), limits: Limits | None = None,
+    more_time: Callable[[], bool] = lambda: True, list_first: bool = False,
+) -> Found:
+    """Look for a member in several kinds of library (`_Walk.find`), within the bounds of `follow` and with the checks of an
+    ordinary read for each. "system", at a site with several, is the one that every name is on."""
+    walk = _Walk(Site(), limits or Limits(), {}, list_first=list_first)
+    walk.remember([replace(one, target=split_system(one.target)[1]) for one in held if split_system(one.target)[0] == bare(system)])
+    steps = walk.find(member, groups)
+    made: list[ZosObservation] = []
+    answer: ZosObservation | None = None
+    while True:
+        try:
+            asked, _ = steps.send(answer)
+        except StopIteration as end:
+            def there(names: Sequence[str]) -> tuple[str, ...]:
+                return tuple(on_system(bare(system), name) for name in names)
+
+            done: Found = end.value
+            return replace(done, kinds=tuple(kinds), read="".join(there([done.read] if done.read else [])), also=there(done.also),
+                           without=there(done.without), unsure=there(done.unsure), left=there(done.left), observations=tuple(made))
+        answer = None
+        if more_time():
+            made.append(await read_one(asked.on(system) if system else asked))
+            answer = replace(made[-1], target=split_system(made[-1].target)[1])
 
 
 def taken(args: Mapping[str, Any] | None) -> tuple[Mapping[str, Any] | None, bool]:

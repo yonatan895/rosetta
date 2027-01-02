@@ -795,14 +795,16 @@ Scores, for one model, whether the first data set that tool research asks for is
 from z/OS. Each line of the question file is `{"id", "question", "want", "manual"}`: `want` lists every exact name
 that is right as the first read (`[]` when reading nothing is right), `manual` is an excerpt that the model sees.
 `evals/site-map-questions.jsonl` holds 30 invented questions for `docs/site-map.example.yaml`; write your own in the
-same form.
+same form. `evals/site-map-conventions.jsonl` holds 66 for `evals/site-map-conventions.yaml`, without a library's name and partly in
+Hebrew, with two more fields: `kinds`, where a good planner looks, and `there`, the names that exist.
 
 ```sh
 oc exec -i deploy/rag-agent -c agent -- python3 -m rosetta.eval.site_map_first_read < my-questions.jsonl
 oc exec -i deploy/rag-agent -c agent -- python3 -m rosetta.eval.site_map_first_read --without-guidance < my-questions.jsonl
 ```
 
-Compare the two runs. `--model ID` takes another served model, `--map FILE` another map. The output is one line with
+Compare the two runs. `--by-kind` asks no model: a planner that always chooses the line's `kinds` shows how many the code can get
+right. `--model ID` takes another served model, `--map FILE` another map. The output is one line with
 `questions`, `right`, `wrong_name`, `no_read`, `read_unwanted`, `model_failed` and the ids that failed, without any
 question or name. In daily use, `first_read` in the `turn_calls` log line says whether that read brought content.
 
